@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db/index";
-import { threads, analyses, articles, articleThreads, sources } from "@/lib/db/schema";
-import { eq, desc, sql } from "drizzle-orm";
+import { threads, analyses, articles, articleThreads, sources, predictions } from "@/lib/db/schema";
+import { eq, and, desc } from "drizzle-orm";
 import { getThreadPerspectiveCoverage } from "@/lib/threads";
 
 /*
@@ -36,6 +36,17 @@ export async function GET(
 
   if (!latest) return NextResponse.json({ error: "Sin análisis" }, { status: 404 });
 
+  /*
+   * Confianza real de la predicción: la fila de `predictions` que apunta a este
+   * análisis (source_type='thread', source_id=latest.id). Si el red-team la
+   * refutó no hay fila, y confidence será null.
+   */
+  const latestPrediction = db
+    .select({ confidence: predictions.confidence, statement: predictions.statement })
+    .from(predictions)
+    .where(and(eq(predictions.sourceType, "thread"), eq(predictions.sourceId, latest.id)))
+    .get();
+
   const coverage = getThreadPerspectiveCoverage(id);
 
   /*
@@ -66,7 +77,11 @@ export async function GET(
       description: thread.description,
       state: thread.state,
     },
-    latestAnalysis: latest,
+    latestAnalysis: {
+      ...latest,
+      predictionConfidence: latestPrediction?.confidence ?? null,
+      registeredStatement: latestPrediction?.statement ?? null,
+    },
     perspectiveCoverage: coverage,
     articleCount: coverage.totalArticles,
     articles: threadArticles,

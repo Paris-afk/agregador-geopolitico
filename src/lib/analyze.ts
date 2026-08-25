@@ -3,7 +3,7 @@ import { threads, articles, sources, articleThreads, analyses } from "./db/schem
 import { eq, desc, sql, and, isNull } from "drizzle-orm";
 import { analyzeThread } from "./deepseek";
 import type { AnalysisOutput } from "./deepseek";
-import { getThreadPerspectiveCoverage } from "./threads";
+import { getThreadPerspectiveCoverage, getConnectedThreads } from "./threads";
 import { extractTextsForArticles, getFullTextForArticles } from "./extract";
 
 /*
@@ -344,6 +344,21 @@ export async function analyzeAllThreads(opts?: {
       );
 
       /*
+       * TEATROS CONECTADOS (contexto transversal):
+       * Los 4 conectados de mayor strength vía thread_links, con su
+       * linkType + rationale. El analista debe poder ver si el actor
+       * principal ejecuta el mismo patrón en otros frentes — sin esto,
+       * un teatro se lee en aislamiento y se malinterpreta (ej: coerción
+       * sobre un aliado leída como concesión al rival).
+       */
+      const connectedThreads = getConnectedThreads(thread.id, 4);
+      if (connectedThreads.length > 0) {
+        console.log(
+          `${label} + contexto: ${connectedThreads.length} teatros conectados (${connectedThreads.map((c) => c.title).join(", ")})`
+        );
+      }
+
+      /*
        * Llamar al analista (Pro + thinking, MODEL_SMART) con DEGRADACIÓN.
        *
        * Escalera de reintentos (máximo 2 llamadas extra):
@@ -371,6 +386,7 @@ export async function analyzeAllThreads(opts?: {
           threadTitle: thread.title,
           threadState: thread.state ?? null,
           articles: analystArticles,
+          connectedThreads,
         });
 
         if (hasForeignLanguageContamination(analysis)) {
@@ -380,6 +396,7 @@ export async function analyzeAllThreads(opts?: {
               threadTitle: thread.title,
               threadState: thread.state ?? null,
               articles: degradedArticles,
+              connectedThreads,
             },
             { retry: true }
           );
@@ -397,6 +414,7 @@ export async function analyzeAllThreads(opts?: {
             threadTitle: thread.title,
             threadState: thread.state ?? null,
             articles: degradedArticles,
+            connectedThreads,
           });
           if (analysis && hasForeignLanguageContamination(analysis)) {
             console.log(`❌ ${label} Degradado en idioma incorrecto. Descartando.`);
@@ -510,7 +528,13 @@ export async function analyzeAllThreads(opts?: {
               statement: analysis.predictionStatement,
               reasoning: `${analysis.summary}\n\nCui bono: ${analysis.cuiBono}\nVeredicto: ${analysis.verdict}`,
               verification: verification.total,
-              context: `${thread.state ?? "(sin state)"}\nTeatros conectados: ${contextThreadIds.join(", ") || "ninguno"}`,
+              context: `${thread.state ?? "(sin state)"}\n\nTEATROS CONECTADOS:\n${
+                connectedThreads.length
+                  ? connectedThreads
+                      .map((c) => `- ${c.title} [${c.linkType}, fuerza ${c.strength}/3]: ${c.rationale}\n  Veredicto: ${c.verdict ?? "(sin análisis)"}`)
+                      .join("\n")
+                  : "ninguno"
+              }`,
             });
 
             // Guardar el contra-argumento en el análisis

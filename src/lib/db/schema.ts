@@ -31,6 +31,8 @@ export const sources = sqliteTable("sources", {
       "chinese",
       "european",
       "western_thinktank",
+      "middle_east",
+      "anglo_liberal",
       "other",
     ],
   }).notNull(),

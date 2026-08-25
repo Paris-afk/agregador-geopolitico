@@ -116,7 +116,7 @@ Las fuentes RSS y su perspectiva.
 | id | integer PK | |
 | name | text | |
 | rssUrl | text | |
-| bias | enum | `greek` \| `turkish` \| `russian` \| `chinese` \| `european` \| `western_thinktank` \| `other` |
+| bias | enum | `greek` \| `turkish` \| `russian` \| `chinese` \| `european` \| `western_thinktank` \| `middle_east` \| `anglo_liberal` \| `other` |
 | active | integer | |
 | createdAt, lastFetchAt | text | |
 | lastFetchStatus | text | |
@@ -548,16 +548,21 @@ Cuatro fuentes usaban feeds de Google News. Resultado del diagnóstico
   redirect es por JavaScript).
 
 Conclusión: sin URL real no hay imagen ni texto completo. La solución fue migrar
-a **feeds nativos**. Solo Xinhua sigue vía Google News (solo titulares).
+a **feeds nativos**. Xinhua y Kathimerini siguen vía Google News (solo titulares).
 
 Feeds verificados y en uso:
 ```
 turca             https://www.dailysabah.com/rssfeed/homepage
+turca             https://www.aa.com.tr/en/rss/default?cat=world
 rusa              https://tass.com/rss/v2.xml
 griega            https://en.protothema.gr/feed/
 think tank        https://www.chathamhouse.org/path/83/feed.xml
+think tank        https://geopoliticalfutures.com/feed
 europea           Politico Europe (feed directo)
 china             Xinhua vía Google News (solo titulares)
+griega            Kathimerini vía Google News (solo titulares)
+medio oriente     https://www.middleeasteye.net/rss (se sirve gzip; el fetch nativo de Node lo descomprime solo)
+anglo liberal     https://www.economist.com/international/rss.xml
 ```
 Descartados: Kathimerini (403), ISW y Greek Reporter (Cloudflare), Global Times
 (feed abandonado, últimos artículos de junio), China Daily (**congelado desde
@@ -673,7 +678,7 @@ npx tsx src/jobs/analyze-one.ts <threadId>   # diagnóstico de un solo hilo
 ### Scripts puntuales
 
 ```bash
-npm run db:seed                            # sembrar las 6 fuentes iniciales
+npm run db:seed                            # sembrar fuentes (las 8 de seed.ts, idempotente por rssUrl)
 npm run db:fix-status                      # backfill classificationStatus (una vez)
 npm run script:prune-threads                   # dry-run
 PRUNE_APPLY=1 npm run script:prune-threads     # aplicar

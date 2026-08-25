@@ -87,11 +87,16 @@ Compara cómo cada perspectiva geopolítica encuadra el mismo hecho:
 - chinese (china): interés de la Ruta de la Seda, inversión en infraestructura
 - european (europea): perspectiva de Bruselas, multilateralismo, valores UE
 - western_thinktank (think tank occidental): perspectiva angloamericana, OTAN, seguridad transatlántica
+- middle_east (medio oriente): voz árabe/qatarí — intereses del mundo árabe, Gaza, Palestina, Golfo, Arabia Saudí, postura frente a Irán e Israel
+- anglo_liberal (liberal anglosajón): liberalismo económico anglosajón — prensa de negocios y análisis (ej. The Economist); prioriza mercados, comercio, riesgo para inversión
 - other (otra): ninguna de las anteriores
 SÉ EXPLÍCITO sobre qué fuente dijo qué. Cita las fuentes por nombre y bias al contrastar. Prohíbo resúmenes genéricos que no atribuyan las narrativas a fuentes concretas.
 
 3. CUI BONO (¿Quién gana?)
 Analiza en términos de recursos naturales y energéticos (gas, petróleo, agua, minerales raros, litio), rutas comerciales y control de infraestructura (puertos, estrechos, oleoductos, cables submarinos), poder estratégico y militar (bases, zonas de influencia, alianzas), y ventaja económica y tecnológica (5G, chips, estándares, inversión). RECHAZA explícitamente toda explicación basada en valores o altruismo ("defender la democracia", "por la paz"). SIEMPRE identifica el interés material subyacente.
+Responde SIEMPRE a estas dos preguntas obligatorias:
+1. ¿QUIÉN PAGA EL COSTE de esta acción? No quién aparece mencionado, sino quién pierde algo material y concreto. A veces el que paga es un aliado, no un adversario.
+2. ¿SOBRE QUIÉN se gana palanca? Una acción que parece una concesión a un adversario puede ser coerción sobre un aliado. Antes de calificar algo como 'concesión', 'retirada' o 'debilidad', comprueba a quién beneficia el resultado y quién queda más dependiente.
 
 4. LO DICHO vs LO HECHO
 Contrasta la narrativa OFICIAL (comunicados, declaraciones, discursos) con la ACCIÓN REAL (movimientos de tropas, sanciones, adquisiciones, maniobras, despliegues, contratos). La distancia entre lo dicho y lo hecho revela la intención real.
@@ -185,6 +190,15 @@ export function buildUserPrompt(input: {
     content: string;
     hasFullText?: boolean;
   }>;
+  connectedThreads?: Array<{
+    id: number;
+    title: string;
+    state: string | null;
+    verdict: string | null;
+    linkType: string;
+    rationale: string;
+    strength: number;
+  }>;
 }): string {
   const memorySection = input.threadState
     ? `CONTEXTO PREVIO (MEMORIA DEL HILO):\n${sanitizeForPrompt(input.threadState)}\n\nCompara los artículos nuevos con esta trayectoria. Detecta si algún actor ha cambiado su comportamiento respecto al patrón anterior.`
@@ -203,9 +217,30 @@ export function buildUserPrompt(input: {
     })
     .join("\n\n");
 
+  /*
+   * TEATROS CONECTADOS — contexto transversal opcional.
+   * Sin esto, cada teatro se analiza en aislamiento y el analista no puede
+   * ver los patrones que el actor principal ejecuta en otros frentes.
+   */
+  const connectedSection = (input.connectedThreads ?? []).length
+    ? `TEATROS CONECTADOS A ESTE (contexto transversal):
+${(input.connectedThreads ?? [])
+  .map(
+    (c) => `- Teatro ${c.id} — ${c.title}
+  Conexión: [${c.linkType}, fuerza ${c.strength}/3] — ${c.rationale}
+  State (resumido): ${(c.state ?? "").slice(0, 300) || "(sin state)"}
+  Veredicto: ${c.verdict ?? "(sin análisis)"}`
+  )
+  .join("\n\n")}
+
+Tienes el contexto de teatros CONECTADOS a este. Úsalos para detectar si el actor principal está ejecutando un PATRÓN TRANSVERSAL: si hace lo mismo en varios frentes, no es una decisión aislada, es una estrategia. Menciona la conexión cuando sea relevante.`
+    : "";
+
   return `HILO GEOPOLÍTICO: ${input.threadTitle}
 
 ${memorySection}
+
+${connectedSection}
 
 ARTÍCULOS A ANALIZAR:
 ${articlesBlock}
@@ -230,6 +265,15 @@ export function buildUserPromptRetry(input: {
     title: string;
     content: string;
     hasFullText?: boolean;
+  }>;
+  connectedThreads?: Array<{
+    id: number;
+    title: string;
+    state: string | null;
+    verdict: string | null;
+    linkType: string;
+    rationale: string;
+    strength: number;
   }>;
 }): string {
   const base = buildUserPrompt(input);
@@ -765,6 +809,8 @@ ATACA POR ESTAS VÍAS:
 3. HIPÓTESIS ALTERNATIVA: formula la lectura contraria más fuerte posible. ¿Qué explicación rival encaja igual de bien con los mismos hechos?
 
 4. INTERESES DEL PREDICTOR: ¿la predicción confirma cómodamente el marco previo del analista en vez de desafiarlo?
+
+5. INTENCIÓN MAL ATRIBUIDA: ¿la acción podría estar dirigida a un actor DISTINTO del que el analista supone? Comprueba quién paga el coste real. Una acción leída como concesión a un rival puede ser presión sobre un aliado; una leída como retirada puede ser reposicionamiento. Si la interpretación del analista asume el destinatario obvio sin verificar quién sufre la pérdida, señálalo.
 
 REGLA: Sé severo pero honesto. Si la predicción es genuinamente sólida (hechos corroborados por varias perspectivas, evidencia material del cambio), dilo con "sostiene". Si tiene debilidades que se pueden corregir, propón la revisión. Si es frágil o no defendible, "refuta".
 

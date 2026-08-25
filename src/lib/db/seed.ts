@@ -42,6 +42,16 @@ const SEEDS = [
     rssUrl: "https://www.understandingwar.org/rss.xml",
     bias: "western_thinktank" as const,
   },
+  {
+    name: "Middle East Eye",
+    rssUrl: "https://www.middleeasteye.net/rss",
+    bias: "middle_east" as const,
+  },
+  {
+    name: "The Economist — International",
+    rssUrl: "https://www.economist.com/international/rss.xml",
+    bias: "anglo_liberal" as const,
+  },
 ];
 
 async function seed() {

@@ -76,6 +76,8 @@ const BIAS_INFO: Record<string, { color: string; label: string }> = {
   chinese: { color: "oklch(0.72 0.12 55)", label: "China" },
   european: { color: "oklch(0.68 0.1 265)", label: "Europea" },
   western_thinktank: { color: "oklch(0.66 0.1 160)", label: "Think Tank Occ." },
+  middle_east: { color: "oklch(0.62 0.14 305)", label: "Medio Oriente" },
+  anglo_liberal: { color: "oklch(0.68 0.1 195)", label: "Anglo-Liberal" },
   other: { color: "oklch(0.6 0.01 82)", label: "Otra" },
 };
 

@@ -180,6 +180,13 @@ export type AnalysisInput = {
     content: string;
     hasFullText?: boolean;
   }>;
+  /*
+   * Teatros conectados vía thread_links (mismo contexto que el chat).
+   * El analista los recibe para detectar PATRONES TRANSVERSALES: un actor
+   * que ejecuta lo mismo en varios frentes no toma decisiones aisladas,
+   * ejecuta una estrategia. Ver buildUserPrompt.
+   */
+  connectedThreads?: ConnectedThread[];
 };
 
 export type AnalysisOutput = {

@@ -14,6 +14,8 @@ export const VALID_BIAS_VALUES = [
   "chinese",
   "european",
   "western_thinktank",
+  "middle_east",
+  "anglo_liberal",
   "other",
 ] as const;
 
@@ -30,6 +32,8 @@ export const BIAS_LABELS: Record<BiasValue, string> = {
   chinese: "China",
   european: "Europea",
   western_thinktank: "Think Tank Occidental",
+  middle_east: "Medio Oriente",
+  anglo_liberal: "Liberal Anglosajón",
   other: "Otra",
 };
 
@@ -44,6 +48,8 @@ export const BIAS_COLORS: Record<BiasValue, string> = {
   chinese: "bg-orange-100 text-orange-800",
   european: "bg-indigo-100 text-indigo-800",
   western_thinktank: "bg-emerald-100 text-emerald-800",
+  middle_east: "bg-violet-100 text-violet-800",
+  anglo_liberal: "bg-cyan-100 text-cyan-800",
   other: "bg-gray-100 text-gray-800",
 };
 

@@ -37,6 +37,8 @@ const BIAS_INFO: Record<string, { color: string }> = {
   chinese: { color: "oklch(0.72 0.12 55)" },
   european: { color: "oklch(0.68 0.1 265)" },
   western_thinktank: { color: "oklch(0.66 0.1 160)" },
+  middle_east: { color: "oklch(0.62 0.14 305)" },
+  anglo_liberal: { color: "oklch(0.68 0.1 195)" },
   other: { color: "oklch(0.6 0.01 82)" },
 };
 
@@ -108,6 +110,8 @@ type ThreadData = {
     deviation: string | null;
     prediction: string | null;
     predictionStatement: string | null;
+    predictionConfidence: "alta" | "media" | "baja" | null;
+    registeredStatement: string | null;
     rebuttal: string | null;
     alternativeHypothesis: string | null;
     rebuttalVerdict: string | null;
@@ -188,6 +192,23 @@ export default function ThreadDetailPage() {
 
   const { thread, latestAnalysis: a, perspectiveCoverage: cov, articleCount } = data;
   const dev = hasDeviation(a.deviation);
+
+  /*
+   * Bloque de predicción — el estado visual depende del veredicto del red-team:
+   *   - 'sostiene' | null → registrada normal (acento naranja)
+   *   - 'debilita'        → registrada con revisión
+   *   - 'refuta'          → descartada, atenuada (gris), sin confianza
+   */
+  const refuted = a.rebuttalVerdict === "refuta";
+  const predLabel = refuted
+    ? "◆ Predicción descartada"
+    : a.rebuttalVerdict === "debilita"
+      ? "◆ Predicción registrada (revisada)"
+      : "◆ Predicción registrada";
+  const predTag = refuted ? "Descartada por el escéptico" : "Pronóstico falsable";
+  const predAccent = refuted ? "var(--faint)" : "var(--unread)";
+  const predBg = refuted ? "var(--surface-2)" : "var(--unread-soft)";
+  const predStatement = a.registeredStatement ?? a.prediction;
 
   const dateStr = new Date(a.analysisDate).toLocaleDateString("es-ES", { year: "numeric", month: "long", day: "numeric" });
 
@@ -305,26 +326,36 @@ export default function ThreadDetailPage() {
             {/* Predicción */}
             {a.prediction && (
               <div style={{ marginTop: 52 }}>
-                <div style={{ border: "1px solid var(--line-strong)", borderLeft: "3px solid var(--unread)", background: "var(--unread-soft)", padding: "24px 26px" }}>
+                <div style={{ border: "1px solid var(--line-strong)", borderLeft: `3px solid ${predAccent}`, background: predBg, padding: "24px 26px" }}>
                   <div className="flex justify-between items-center gap-3 flex-wrap">
-                    <span className={ibmPlexMono.className} style={{ fontSize: 11, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--unread)", fontWeight: 600 }}>◆ Predicción registrada</span>
-                    <span className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>Pronóstico falsable</span>
+                    <span className={ibmPlexMono.className} style={{ fontSize: 11, letterSpacing: ".2em", textTransform: "uppercase", color: predAccent, fontWeight: 600 }}>{predLabel}</span>
+                    <span className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>{predTag}</span>
                   </div>
-                  <p style={{ margin: "16px 0 0", fontSize: 20, lineHeight: 1.5, color: "var(--fg-strong)", fontWeight: 500, maxWidth: "60ch", textWrap: "pretty" }}>{a.prediction}</p>
-                  <div className="flex flex-wrap mt-[22px] pt-4" style={{ borderTop: "1px solid var(--line)" }}>
-                    <div className="flex-1 min-w-[120px]">
-                      <div className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Registrada</div>
-                      <div className={ibmPlexMono.className} style={{ fontSize: 13, color: "var(--fg)", marginTop: 4 }}>{dateStr}</div>
+                  <p style={{ margin: "16px 0 0", fontSize: 20, lineHeight: 1.5, color: "var(--fg-strong)", fontWeight: 500, maxWidth: "60ch", textWrap: "pretty" }}>{predStatement}</p>
+                  {refuted ? (
+                    <p className={ibmPlexMono.className} style={{ margin: "14px 0 0", fontSize: 11, letterSpacing: ".08em", color: "var(--muted)", lineHeight: 1.6 }}>
+                      El analista escéptico la refutó; no se registró para seguimiento.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap mt-[22px] pt-4" style={{ borderTop: "1px solid var(--line)" }}>
+                      <div className="flex-1 min-w-[120px]">
+                        <div className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Registrada</div>
+                        <div className={ibmPlexMono.className} style={{ fontSize: 13, color: "var(--fg)", marginTop: 4 }}>{dateStr}</div>
+                      </div>
+                      <div className="flex-1 min-w-[120px]">
+                        <div className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Horizonte</div>
+                        <div className={ibmPlexMono.className} style={{ fontSize: 13, color: "var(--fg)", marginTop: 4 }}>Ver predicción</div>
+                      </div>
+                      {a.predictionConfidence && (
+                        <div className="flex-1 min-w-[120px]">
+                          <div className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Confianza</div>
+                          <div className={ibmPlexMono.className} style={{ fontSize: 13, color: "var(--unread)", marginTop: 4, fontWeight: 600 }}>
+                            {a.predictionConfidence.charAt(0).toUpperCase() + a.predictionConfidence.slice(1)}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex-1 min-w-[120px]">
-                      <div className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Horizonte</div>
-                      <div className={ibmPlexMono.className} style={{ fontSize: 13, color: "var(--fg)", marginTop: 4 }}>Ver predicción</div>
-                    </div>
-                    <div className="flex-1 min-w-[120px]">
-                      <div className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Confianza</div>
-                      <div className={ibmPlexMono.className} style={{ fontSize: 13, color: "var(--unread)", marginTop: 4, fontWeight: 600 }}>Alta</div>
-                    </div>
-                  </div>
+                  )}
                 </div>
               </div>
             )}
