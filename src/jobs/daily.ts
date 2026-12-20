@@ -77,6 +77,13 @@ async function main() {
   const { analyzeAllThreads } = await import("../lib/analyze");
 
   const pipelineStarted = Date.now();
+  /*
+   * Fecha de inicio de la corrida: el job arranca a las 23:00 locales y puede
+   * cruzar la medianoche. El resumen diario debe fecharse con el día en que
+   * EMPEZÓ la corrida (si no, a las 00:05 "hoy" ya es el día siguiente y no
+   * encuentra los análisis recién escritos).
+   */
+  const runStartedAt = new Date();
 
   console.log("═".repeat(60));
   console.log("  PIPELINE DIARIO — Ingesta + Clasificación + Análisis");
@@ -206,7 +213,8 @@ async function main() {
 
   try {
     const { generateDailyBrief } = await import("../lib/brief");
-    const brief = await generateDailyBrief();
+    // now = inicio de la corrida (evita la frontera de medianoche)
+    const brief = await generateDailyBrief({ now: runStartedAt });
     if (brief.created) {
       console.log(`\n✅ RESUMEN DIARIO COMPLETADO — id ${brief.id} (${brief.itemsCount} movimientos) en ${((Date.now() - t3d) / 1000).toFixed(1)}s`);
     } else {
