@@ -99,8 +99,43 @@ function hasDeviation(d: string | null): boolean {
 }
 
 // --- Tipos de datos ---
+type ThreadEvent = {
+  id: number;
+  threadId: number;
+  eventDate: string;
+  eventType: string | null;
+  actor: string | null;
+  counterpart: string | null;
+  description: string;
+  countries: string | null;
+  perspectives: string | null;
+  breaksPattern: boolean;
+  analysisId: number | null;
+  createdAt: string;
+};
+
+type OpenPrediction = {
+  id: number;
+  statement: string;
+  probability: number | null;
+  probabilityInitial: number | null;
+  reviewDate: string | null;
+  lastCheckedAt: string | null;
+  indicators: string | null;
+};
+
+type ThreadArchitecture = {
+  id: number;
+  name: string;
+  purpose: string | null;
+  members: string | null;
+  status: string;
+  statusNote: string | null;
+  updatedAt: string;
+};
+
 type ThreadData = {
-  thread: { id: number; title: string; description: string | null; state: string | null };
+  thread: { id: number; title: string; description: string | null; state: string | null; countries?: string | null; actors?: string | null; domains?: string | null; tensionLevel?: number | null };
   latestAnalysis: {
     id: number;
     threadId: number | null;
@@ -108,6 +143,7 @@ type ThreadData = {
     cuiBono: string;
     saidVsDone: string;
     deviation: string | null;
+    strategicIntent?: string | null;
     prediction: string | null;
     predictionStatement: string | null;
     predictionConfidence: "alta" | "media" | "baja" | null;
@@ -130,7 +166,39 @@ type ThreadData = {
     sourceName: string;
     bias: string;
   }>;
+  events?: ThreadEvent[];
+  openPredictions?: OpenPrediction[];
+  architectures?: ThreadArchitecture[];
 };
+
+const EVENT_TYPE_LABEL: Record<string, string> = {
+  visita: "Visita",
+  acuerdo: "Acuerdo",
+  sancion: "Sanción",
+  cambio_gobierno: "Cambio de gobierno",
+  nombramiento: "Nombramiento",
+  declaracion: "Declaración",
+  despliegue_militar: "Despliegue militar",
+  eleccion: "Elección",
+  ataque: "Ataque",
+  otro: "Hecho",
+};
+
+const ARCH_STATUS_LABEL: Record<string, string> = {
+  consolidandose: "Se consolida",
+  estable: "Estable",
+  erosionandose: "Se erosiona",
+};
+
+function parseList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const p = JSON.parse(raw);
+    return Array.isArray(p) ? p.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 export default function ThreadDetailPage() {
   const params = useParams();
@@ -299,6 +367,16 @@ export default function ThreadDetailPage() {
               </div>
             )}
 
+            {/* Intención estratégica (capa v2) */}
+            {a.strategicIntent && (
+              <div style={{ marginTop: 30, padding: "18px 22px", border: "1px solid var(--line)", borderLeft: "3px solid var(--unread)", background: "var(--unread-soft)" }}>
+                <div className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".18em", textTransform: "uppercase", color: "var(--unread)", fontWeight: 600 }}>
+                  ◆ Intención estratégica
+                </div>
+                <p style={{ margin: "10px 0 0", fontSize: 16.5, lineHeight: 1.6, color: "var(--fg)", maxWidth: "62ch" }}>{a.strategicIntent}</p>
+              </div>
+            )}
+
             {/* Resumen */}
             <Section title="Resumen" mt={56}>{a.summary}</Section>
 
@@ -356,6 +434,108 @@ export default function ThreadDetailPage() {
                       )}
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* PREGUNTAS CLAVE ABIERTAS — predicciones vigentes del teatro */}
+            {(data.openPredictions?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 52 }}>
+                <div className="flex items-center gap-[14px] mb-[18px]">
+                  <span className={ibmPlexMono.className} style={{ fontSize: 11, letterSpacing: ".24em", textTransform: "uppercase", color: "var(--fg-strong)", fontWeight: 600 }}>Preguntas clave abiertas</span>
+                  <span className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--faint)" }}>{(data.openPredictions ?? []).length} en seguimiento</span>
+                  <span style={{ flex: 1, height: 1, background: "var(--line)" }}></span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {(data.openPredictions ?? []).map((p) => (
+                    <Link key={p.id} href={`/predicciones/${p.id}`} style={{ textDecoration: "none" }}>
+                      <div className="flex items-start gap-4 py-3 px-4 border rounded-sm hover:opacity-80 transition-colors" style={{ borderColor: "var(--line)" }}>
+                        {p.probability !== null && p.probability !== undefined && (
+                          <span className={ibmPlexMono.className} style={{ fontSize: 16, fontWeight: 600, color: "var(--unread)", flex: "none", minWidth: 48 }}>{p.probability}%</span>
+                        )}
+                        <span className="flex-1 min-w-0">
+                          <span className="block text-[15px] leading-snug" style={{ color: "var(--fg)", fontWeight: 500 }}>{p.statement}</span>
+                          <span className={`${ibmPlexMono.className} block mt-1`} style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>
+                            {p.reviewDate ? `Revisión: ${p.reviewDate}` : "Sin fecha de revisión"}
+                            {p.lastCheckedAt ? ` · Seguimiento: ${p.lastCheckedAt.slice(0, 10)}` : ""}
+                          </span>
+                        </span>
+                        <span className={`${ibmPlexMono.className} text-[11px] flex-none`} style={{ color: "var(--faint)" }}>→</span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* EVENTOS — capa de eventos discretos extraídos por el analista */}
+            {(data.events?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 52 }}>
+                <div className="flex items-center gap-[14px] mb-[18px]">
+                  <span className={ibmPlexMono.className} style={{ fontSize: 11, letterSpacing: ".24em", textTransform: "uppercase", color: "var(--fg-strong)", fontWeight: 600 }}>Eventos</span>
+                  <span className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--faint)" }}>últimos {(data.events ?? []).length}</span>
+                  <span style={{ flex: 1, height: 1, background: "var(--line)" }}></span>
+                </div>
+                <div className="flex flex-col" style={{ gap: 14 }}>
+                  {(data.events ?? []).map((ev) => {
+                    const persp = parseList(ev.perspectives);
+                    return (
+                      <div key={ev.id} style={{ borderLeft: `3px solid ${ev.breaksPattern ? "var(--alarm)" : "var(--line-strong)"}`, padding: "2px 0 2px 14px" }}>
+                        <div className={`${ibmPlexMono.className} flex items-center gap-3 flex-wrap`} style={{ fontSize: 9.5, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--muted)" }}>
+                          <span style={{ color: "var(--faint)" }}>{ev.eventDate}</span>
+                          <span style={{ color: "var(--unread)", fontWeight: 600 }}>{EVENT_TYPE_LABEL[ev.eventType ?? "otro"] ?? "Hecho"}</span>
+                          {ev.breaksPattern && (
+                            <span style={{ padding: "1px 6px", border: "1px solid var(--alarm)", borderRadius: 2, color: "var(--alarm)", fontWeight: 600 }}>▲ Rompe patrón</span>
+                          )}
+                          {persp.length > 0 && (
+                            <span style={{ color: "var(--faint)" }}>
+                              {persp.map((b) => BIAS_LABELS[b as BiasValue] ?? b).join(" · ")}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ marginTop: 5, fontSize: 15.5, lineHeight: 1.55, color: "var(--fg)" }}>
+                          {(ev.actor || ev.counterpart) && (
+                            <span style={{ fontWeight: 600, color: "var(--fg-strong)" }}>
+                              {ev.actor ?? "—"}{ev.counterpart ? ` → ${ev.counterpart}` : ""}:{" "}
+                            </span>
+                          )}
+                          {ev.description}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* ARQUITECTURAS — órdenes regionales donde participa el teatro */}
+            {(data.architectures?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 52 }}>
+                <div className="flex items-center gap-[14px] mb-[18px]">
+                  <span className={ibmPlexMono.className} style={{ fontSize: 11, letterSpacing: ".24em", textTransform: "uppercase", color: "var(--fg-strong)", fontWeight: 600 }}>Arquitecturas</span>
+                  <span className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--faint)" }}>orden regional afectado</span>
+                  <span style={{ flex: 1, height: 1, background: "var(--line)" }}></span>
+                </div>
+                <div className="flex flex-col gap-3">
+                  {(data.architectures ?? []).map((arch) => {
+                    const statusLabel = ARCH_STATUS_LABEL[arch.status] ?? arch.status;
+                    const statusColor = arch.status === "erosionandose" ? "var(--alarm)" : arch.status === "consolidandose" ? "var(--unread)" : "var(--muted)";
+                    return (
+                      <div key={arch.id} style={{ border: "1px solid var(--line)", padding: "14px 18px" }}>
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <span style={{ fontSize: 16, fontWeight: 600, color: "var(--fg-strong)" }}>{arch.name}</span>
+                          <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: statusColor, border: `1px solid ${statusColor}`, borderRadius: 2, padding: "1px 6px", fontWeight: 600 }}>{statusLabel}</span>
+                        </div>
+                        {arch.purpose && <p style={{ margin: "8px 0 0", fontSize: 14.5, lineHeight: 1.55, color: "var(--fg)" }}>{arch.purpose}</p>}
+                        {arch.statusNote && <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.55, color: "var(--muted)", fontStyle: "italic" }}>{arch.statusNote}</p>}
+                        {parseList(arch.members).length > 0 && (
+                          <div className={`${ibmPlexMono.className}`} style={{ marginTop: 8, fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>
+                            Miembros: {parseList(arch.members).join(" · ")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

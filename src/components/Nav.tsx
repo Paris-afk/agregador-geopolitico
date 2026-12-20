@@ -23,6 +23,7 @@ const LINKS = [
   { href: "/dashboard", label: "Briefing" },
   { href: "/tablero", label: "Tablero" },
   { href: "/predicciones", label: "Predicciones" },
+  { href: "/actores", label: "Actores" },
   { href: "/sources", label: "Fuentes" },
 ];
 
@@ -41,11 +42,13 @@ export default function Nav({
       ? "Predicciones"
       : pathname?.startsWith("/tablero")
         ? "Tablero"
-        : pathname?.startsWith("/sources")
-          ? "Fuentes"
-          : pathname?.startsWith("/dashboard") || pathname?.startsWith("/meta")
-            ? "Briefing"
-            : "";
+        : pathname?.startsWith("/actores")
+          ? "Actores"
+          : pathname?.startsWith("/sources")
+            ? "Fuentes"
+            : pathname?.startsWith("/dashboard") || pathname?.startsWith("/meta")
+              ? "Briefing"
+              : "";
 
   const themeSegs = ([
     { key: "light" as ThemeMode, label: "Claro" },

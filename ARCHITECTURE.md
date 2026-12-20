@@ -903,3 +903,22 @@ nuevas; no se rompió nada de lo existente).
 - `buildClassifierPrompt` trunca contenido a 1.200 caracteres por artículo y
   300 por descripción de hilo: un artículo gigante tumbaba el lote con
   `400 maximum context length`.
+
+### 15.6 Front v2 y ajuste de max_tokens
+
+- `/hoy` (Nav **Hoy**): briefing ACH; los enlaces de teatro muestran el título
+  (`GET /api/brief` devuelve `threadTitles`).
+- `/dashboard/[threadId]`: bloque **Intención estratégica**; **Preguntas clave
+  abiertas** (predicciones pending con su % y enlace al dossier); **Eventos**
+  del teatro (fecha, tipo, actor→contraparte, perspectivas, badge "Rompe
+  patrón"); **Arquitecturas** relacionadas (miembros que coinciden con países
+  o actores del teatro). `GET /api/threads/[threadId]` devuelve `events`,
+  `openPredictions` y `architectures`.
+- `/actores` (Nav **Actores**) + `GET /api/actors`: perfiles de actores y
+  arquitecturas con su estado.
+- `/meta`: chip de probabilidad de la predicción sistémica (`GET /api/meta`
+  añade `predictionProbability`).
+- `analyzeThread` con `max_tokens: 20000` (antes 12000): en thinking mode el
+  presupuesto cubre razonamiento + respuesta; con los campos v2 la respuesta
+  creció y aparecían `finish_reason="length"` → JSON truncado en ~1/3 de los
+  hilos.

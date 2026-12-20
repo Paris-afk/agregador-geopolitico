@@ -76,6 +76,7 @@ function themeCSS(effective: "light" | "dark"): string {
 
 export default function MetaPage() {
   const [meta, setMeta] = useState<MetaAnalysis | null>(null);
+  const [predictionProbability, setPredictionProbability] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [themePref, setThemePref] = useState<ThemeMode>("auto");
   const [systemDark, setSystemDark] = useState(false);
@@ -96,6 +97,7 @@ export default function MetaPage() {
         const res = await fetch("/api/meta");
         const json = await res.json();
         setMeta(json.meta ?? null);
+        setPredictionProbability(typeof json.predictionProbability === "number" ? json.predictionProbability : null);
       } catch (err) {
         console.error(err);
       } finally {
@@ -171,8 +173,15 @@ export default function MetaPage() {
                 <div style={{ border: "1px solid var(--line-strong)", borderLeft: "3px solid var(--accent)", padding: "26px 28px", background: "var(--page-bg)" }}>
                   <div className="flex justify-between items-center gap-3 flex-wrap">
                     <span className={`${ibmPlexMono.className}`} style={{ fontSize: 11, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--accent)", fontWeight: 600 }}>◆ Predicción sistémica</span>
-                    <span className={`${ibmPlexMono.className}`} style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>
-                      Revisión: {meta.predictionReviewDate ? new Date(meta.predictionReviewDate).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : "sin fecha válida"}
+                    <span className="flex items-center gap-3">
+                      {predictionProbability !== null && (
+                        <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--accent)", border: "1px solid var(--accent)", borderRadius: 2, padding: "2px 8px", fontWeight: 600 }}>
+                          Probabilidad {predictionProbability}%
+                        </span>
+                      )}
+                      <span className={`${ibmPlexMono.className}`} style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>
+                        Revisión: {meta.predictionReviewDate ? new Date(meta.predictionReviewDate).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : "sin fecha válida"}
+                      </span>
                     </span>
                   </div>
                   <p style={{ margin: "16px 0 0", fontSize: 19, lineHeight: 1.55, color: "var(--fg-strong)", fontWeight: 500, textWrap: "pretty" }}>{meta.predictionStatement}</p>

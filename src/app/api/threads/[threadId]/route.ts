@@ -1,8 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db/index";
-import { threads, analyses, articles, articleThreads, sources, predictions } from "@/lib/db/schema";
-import { eq, and, desc } from "drizzle-orm";
+import { threads, analyses, articles, articleThreads, sources, predictions, events, architectures } from "@/lib/db/schema";
+import { eq, and, desc, asc } from "drizzle-orm";
 import { getThreadPerspectiveCoverage } from "@/lib/threads";
+import { byIso } from "country-code-lookup";
+
+function parseJsonArray(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const p = JSON.parse(raw);
+    return Array.isArray(p) ? p.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 /*
  * GET /api/threads/[threadId]
@@ -70,12 +81,68 @@ export async function GET(
     .limit(20)
     .all();
 
+  /*
+   * CAPA v2 — eventos discretos del teatro (últimos 20), preguntas clave
+   * abiertas (predicciones pending con su probabilidad) y arquitecturas
+   * regionales relacionadas (cuyos miembros incluyen algún país/actor del
+   * teatro; se compara nombre de país, no solo código ISO).
+   */
+  const threadEvents = db
+    .select()
+    .from(events)
+    .where(eq(events.threadId, id))
+    .orderBy(desc(events.createdAt))
+    .limit(20)
+    .all();
+
+  const openPredictions = db
+    .select({
+      id: predictions.id,
+      statement: predictions.statement,
+      probability: predictions.probability,
+      probabilityInitial: predictions.probabilityInitial,
+      reviewDate: predictions.reviewDate,
+      lastCheckedAt: predictions.lastCheckedAt,
+      indicators: predictions.indicators,
+    })
+    .from(predictions)
+    .where(and(eq(predictions.threadId, id), eq(predictions.status, "pending")))
+    .orderBy(asc(predictions.reviewDate))
+    .limit(10)
+    .all();
+
+  const countryTerms = parseJsonArray(thread.countries).flatMap((code) => {
+    const terms = [code];
+    try {
+      const info = byIso(code);
+      if (info?.country) terms.push(info.country);
+    } catch {
+      /* código no reconocido */
+    }
+    return terms;
+  });
+  const entityTerms = [...countryTerms, ...parseJsonArray(thread.actors)].map((t) => t.toLowerCase().trim()).filter(Boolean);
+  const relatedArchitectures = db
+    .select()
+    .from(architectures)
+    .orderBy(desc(architectures.updatedAt))
+    .all()
+    .filter((arch) => {
+      const members = parseJsonArray(arch.members).map((m) => m.toLowerCase().trim());
+      return members.some((m) => entityTerms.includes(m));
+    })
+    .slice(0, 8);
+
   return NextResponse.json({
     thread: {
       id: thread.id,
       title: thread.title,
       description: thread.description,
       state: thread.state,
+      countries: thread.countries,
+      actors: thread.actors,
+      domains: thread.domains,
+      tensionLevel: thread.tensionLevel,
     },
     latestAnalysis: {
       ...latest,
@@ -85,5 +152,8 @@ export async function GET(
     perspectiveCoverage: coverage,
     articleCount: coverage.totalArticles,
     articles: threadArticles,
+    events: threadEvents,
+    openPredictions,
+    architectures: relatedArchitectures,
   });
 }

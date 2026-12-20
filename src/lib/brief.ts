@@ -307,6 +307,7 @@ export function getBrief(date?: string): {
     read: boolean;
   } | null;
   dates: string[];
+  threadTitles: Record<number, string>;
 } {
   const dates = db
     .select({ d: dailyBriefs.briefDate })
@@ -320,7 +321,23 @@ export function getBrief(date?: string): {
     ? db.select().from(dailyBriefs).where(eq(dailyBriefs.briefDate, date)).get()
     : db.select().from(dailyBriefs).orderBy(desc(dailyBriefs.briefDate)).limit(1).get();
 
-  if (!row) return { brief: null, dates };
+  if (!row) return { brief: null, dates, threadTitles: {} };
+
+  const items = safeParseArray<DailyBriefItem>(row.items);
+  const rowThreadIds = safeParseArray<number>(row.threadIds);
+
+  // Títulos de los teatros citados (para que /hoy muestre "Teatro: título").
+  const wanted = new Set<number>([
+    ...rowThreadIds,
+    ...items.map((i) => i.threadId).filter((x): x is number => typeof x === "number"),
+  ]);
+  const threadTitles: Record<number, string> = {};
+  if (wanted.size > 0) {
+    const rows = db.select({ id: threads.id, title: threads.title }).from(threads).all();
+    for (const t of rows) {
+      if (wanted.has(t.id)) threadTitles[t.id] = t.title;
+    }
+  }
 
   return {
     brief: {
@@ -328,14 +345,15 @@ export function getBrief(date?: string): {
       briefDate: row.briefDate,
       headline: row.headline,
       overview: row.overview,
-      items: safeParseArray<DailyBriefItem>(row.items),
+      items,
       watchNext: row.watchNext,
-      threadIds: safeParseArray<number>(row.threadIds),
+      threadIds: rowThreadIds,
       eventIds: safeParseArray<number>(row.eventIds),
       predictionIds: safeParseArray<number>(row.predictionIds),
       createdAt: row.createdAt,
       read: row.read,
     },
     dates,
+    threadTitles,
   };
 }

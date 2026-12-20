@@ -2,16 +2,28 @@ import { NextResponse } from "next/server";
 import { detectThreadLinks } from "@/lib/links";
 import { runMetaAnalysis } from "@/lib/meta";
 import { db } from "@/lib/db/index";
-import { metaAnalyses } from "@/lib/db/schema";
-import { desc } from "drizzle-orm";
+import { metaAnalyses, predictions } from "@/lib/db/schema";
+import { and, desc, eq } from "drizzle-orm";
 
 /*
- * GET /api/meta — Devuelve el último meta-análisis guardado.
+ * GET /api/meta — Devuelve el último meta-análisis guardado y, si existe,
+ * la probabilidad declarada de su predicción sistémica (predicciones v2).
  */
 export async function GET() {
   const latest = db.select().from(metaAnalyses).orderBy(desc(metaAnalyses.createdAt)).limit(1).get();
-  if (!latest) return NextResponse.json({ meta: null });
-  return NextResponse.json({ meta: latest });
+  if (!latest) return NextResponse.json({ meta: null, predictionProbability: null });
+  const systemic = db
+    .select({ probability: predictions.probability, status: predictions.status })
+    .from(predictions)
+    .where(and(eq(predictions.sourceType, "meta"), eq(predictions.sourceId, latest.id)))
+    .orderBy(desc(predictions.id))
+    .limit(1)
+    .get();
+  return NextResponse.json({
+    meta: latest,
+    predictionProbability: systemic?.probability ?? null,
+    predictionStatus: systemic?.status ?? null,
+  });
 }
 
 /*

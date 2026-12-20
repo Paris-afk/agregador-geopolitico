@@ -422,12 +422,14 @@ export async function analyzeThread(
     // @ts-expect-error — extra_body no está en los tipos del SDK de OpenAI
     extra_body: { thinking: { type: "enabled" } },
     /*
-     * max_tokens: evita que la respuesta se TRUNQUE. Sin límite explícito,
-     * DeepSeek puede cortar el JSON a mitad en análisis largos (pasó con
-     * dos análisis truncados). 12000 tokens dan margen amplio para los
-     * 7 campos + newState.
+     * max_tokens: evita que la respuesta se TRUNQUE. En thinking mode el
+     * presupuesto de max_tokens cubre razonamiento + respuesta. Con los
+     * campos v2 (strategicIntent, events, actorUpdates, architectureUpdates,
+     * predictionIndicators) la respuesta creció y con 12000 llegaban
+     * truncamientos (finish_reason="length" → "Unterminated string in JSON").
+     * 20000 deja margen amplio para razonamiento + contenido.
      */
-    max_tokens: 12000,
+    max_tokens: 20000,
     /*
      * response_format json_object es CLAVE:
      *   - DeepSeek (como OpenAI) garantiza que el output será JSON parseable.

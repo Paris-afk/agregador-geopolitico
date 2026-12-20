@@ -88,6 +88,7 @@ function formatBriefDate(iso: string): string {
 export default function TodayBriefPage() {
   const [brief, setBrief] = useState<Brief | null>(null);
   const [dates, setDates] = useState<string[]>([]);
+  const [threadTitles, setThreadTitles] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [themePref, setThemePref] = useState<ThemeMode>("auto");
   const [systemDark, setSystemDark] = useState(false);
@@ -109,6 +110,7 @@ export default function TodayBriefPage() {
       const json = await res.json();
       setBrief(json.brief ?? null);
       setDates(Array.isArray(json.dates) ? json.dates : []);
+      setThreadTitles(json.threadTitles ?? {});
     } catch (err) {
       console.error(err);
     } finally {
@@ -223,7 +225,7 @@ export default function TodayBriefPage() {
                       <div className={`${ibmPlexMono.className} flex items-center gap-4 flex-wrap`} style={{ marginTop: 14, fontSize: 10.5, letterSpacing: ".1em", textTransform: "uppercase" }}>
                         {item.threadId !== null && (
                           <Link href={`/dashboard/${item.threadId}`} style={{ color: "var(--accent)" }}>
-                            Teatro →
+                            Teatro: {threadTitles[item.threadId] ?? `#${item.threadId}`} →
                           </Link>
                         )}
                         {item.predictionIds.map((pid) => (
