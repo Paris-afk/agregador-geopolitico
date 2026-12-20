@@ -15,6 +15,13 @@ import {
   buildLinkClassifierPrompt,
   buildMetaSystemPrompt,
   buildMetaPrompt,
+  DAILY_BRIEF_PROMPT,
+  buildDailyBriefPrompt,
+  PREDICTION_TRACKER_PROMPT,
+  buildPredictionTrackerPrompt,
+  EVENT_TYPES,
+  ARCHITECTURE_STATUSES,
+  type DailyBriefPromptInput,
 } from "./prompts";
 
 /*
@@ -187,6 +194,60 @@ export type AnalysisInput = {
    * ejecuta una estrategia. Ver buildUserPrompt.
    */
   connectedThreads?: ConnectedThread[];
+  /* Capa de actores/arquitecturas conocidas por el sistema. */
+  knownActors?: Array<{
+    name: string;
+    type?: string | null;
+    interests?: string | null;
+    redLines?: string | null;
+    strategy?: string | null;
+    government?: string | null;
+    lastGovernmentChange?: string | null;
+  }>;
+  knownArchitectures?: Array<{
+    name: string;
+    purpose?: string | null;
+    members?: string | null;
+    status?: string | null;
+    statusNote?: string | null;
+  }>;
+  /* Preguntas clave abiertas del teatro (para no duplicar predicciones). */
+  openQuestions?: Array<{
+    id: number;
+    statement: string;
+    probability: number | null;
+    reviewDate: string | null;
+  }>;
+};
+
+export type PredictionIndicator = { texto: string; efecto: "sube" | "baja" };
+
+export type ExtractedEvent = {
+  eventDate: string;
+  eventType: string;
+  actor: string;
+  counterpart: string | null;
+  description: string;
+  breaksPattern: boolean;
+};
+
+export type ActorUpdate = {
+  name: string;
+  type: string;
+  interests: string | null;
+  redLines: string | null;
+  strategy: string | null;
+  government: string | null;
+  governmentChange: string | null;
+};
+
+export type ArchitectureUpdate = {
+  name: string;
+  purpose: string | null;
+  members: string[];
+  status: "consolidandose" | "estable" | "erosionandose";
+  effect: "refuerza" | "erosiona" | "sin_cambio" | null;
+  note: string | null;
 };
 
 export type AnalysisOutput = {
@@ -199,7 +260,13 @@ export type AnalysisOutput = {
   predictionCondition?: string;
   predictionFalsification?: string;
   predictionReviewDate?: string | null;
+  predictionProbability?: number | null;
+  predictionIndicators?: PredictionIndicator[];
   againstInertia?: boolean;
+  strategicIntent?: string | null;
+  events?: ExtractedEvent[];
+  actorUpdates?: ActorUpdate[];
+  architectureUpdates?: ArchitectureUpdate[];
   verdict: string;
   newState: string;
   countries: string[];
@@ -207,6 +274,117 @@ export type AnalysisOutput = {
   domains: string[];
   tensionLevel: number;
 };
+
+/* ---- Normalizadores de la capa de eventos / actores / predicciones ---- */
+
+export function normalizeProbability(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(100, Math.max(0, Math.round(n)));
+}
+
+export function normalizeIndicators(v: unknown): PredictionIndicator[] {
+  if (!Array.isArray(v)) return [];
+  const out: PredictionIndicator[] = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const texto = typeof o.texto === "string" ? o.texto : typeof o.text === "string" ? o.text : "";
+    const rawEff = String(o.efecto ?? o.effect ?? "").toLowerCase();
+    const efecto: "sube" | "baja" = rawEff.includes("baj") || rawEff.includes("down") ? "baja" : "sube";
+    if (texto.trim()) out.push({ texto: texto.trim().slice(0, 300), efecto });
+  }
+  return out.slice(0, 4);
+}
+
+export function normalizeEvents(v: unknown, todayISO: string): ExtractedEvent[] {
+  if (!Array.isArray(v)) return [];
+  const allowed = new Set<string>(EVENT_TYPES);
+  const maxDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const out: ExtractedEvent[] = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const description = typeof o.description === "string" ? o.description.trim() : "";
+    if (!description) continue;
+    let eventDate = typeof o.eventDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(o.eventDate) ? o.eventDate.slice(0, 10) : todayISO;
+    if (eventDate > maxDate) eventDate = todayISO; // nunca fechas futuras
+    const rawType = String(o.eventType ?? o.type ?? "otro").toLowerCase().trim();
+    const eventType = allowed.has(rawType) ? rawType : "otro";
+    const actor = typeof o.actor === "string" ? o.actor.trim().slice(0, 120) : "";
+    if (!actor) continue;
+    const counterpartRaw = o.counterpart;
+    const counterpart =
+      typeof counterpartRaw === "string" && counterpartRaw.trim() && counterpartRaw.trim().toLowerCase() !== "null"
+        ? counterpartRaw.trim().slice(0, 120)
+        : null;
+    out.push({
+      eventDate,
+      eventType,
+      actor,
+      counterpart,
+      description: description.slice(0, 400),
+      breaksPattern: o.breaksPattern === true || o.breaksPattern === "true",
+    });
+  }
+  return out.slice(0, 5);
+}
+
+function optStr(v: unknown, max = 600): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  return t ? t.slice(0, max) : null;
+}
+
+export function normalizeActorUpdates(v: unknown): ActorUpdate[] {
+  if (!Array.isArray(v)) return [];
+  const allowedTypes = new Set(["estado", "supranacional", "no_estatal", "empresa", "otro"]);
+  const out: ActorUpdate[] = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const name = optStr(o.name, 120);
+    if (!name) continue;
+    const rawType = String(o.type ?? "otro").toLowerCase().trim();
+    out.push({
+      name,
+      type: allowedTypes.has(rawType) ? rawType : "otro",
+      interests: optStr(o.interests),
+      redLines: optStr(o.redLines),
+      strategy: optStr(o.strategy),
+      government: optStr(o.government),
+      governmentChange: optStr(o.governmentChange),
+    });
+  }
+  return out.slice(0, 4);
+}
+
+export function normalizeArchitectureUpdates(v: unknown): ArchitectureUpdate[] {
+  if (!Array.isArray(v)) return [];
+  const allowedStatus = new Set<string>(ARCHITECTURE_STATUSES);
+  const out: ArchitectureUpdate[] = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const name = optStr(o.name, 160);
+    if (!name) continue;
+    const rawStatus = String(o.status ?? "estable").toLowerCase().trim();
+    const rawEffect = String(o.effect ?? "").toLowerCase().trim();
+    out.push({
+      name,
+      purpose: optStr(o.purpose),
+      members: toCleanStringArray(o.members).slice(0, 12),
+      status: allowedStatus.has(rawStatus) ? (rawStatus as ArchitectureUpdate["status"]) : "estable",
+      effect:
+        rawEffect === "refuerza" || rawEffect === "erosiona" || rawEffect === "sin_cambio"
+          ? (rawEffect as ArchitectureUpdate["effect"])
+          : null,
+      note: optStr(o.note),
+    });
+  }
+  return out.slice(0, 3);
+}
 
 /*
  * analyzeThread — Envía artículos a DeepSeek y devuelve un análisis
@@ -368,7 +546,13 @@ export async function analyzeThread(
     predictionCondition: typeof obj.predictionCondition === "string" ? obj.predictionCondition : undefined,
     predictionFalsification: typeof obj.predictionFalsification === "string" ? obj.predictionFalsification : undefined,
     predictionReviewDate: typeof obj.predictionReviewDate === "string" ? obj.predictionReviewDate : null,
+    predictionProbability: normalizeProbability(obj.predictionProbability),
+    predictionIndicators: normalizeIndicators(obj.predictionIndicators),
     againstInertia: obj.againstInertia === true,
+    strategicIntent: optStr(obj.strategicIntent, 1200),
+    events: normalizeEvents(obj.events, new Date().toISOString().slice(0, 10)),
+    actorUpdates: normalizeActorUpdates(obj.actorUpdates),
+    architectureUpdates: normalizeArchitectureUpdates(obj.architectureUpdates),
     verdict: obj.verdict as string,
     newState: obj.newState as string,
     countries: toCleanStringArray(obj.countries),
@@ -813,6 +997,8 @@ export type MetaAnalysisResult = {
   predictionCondition: string;
   predictionFalsification: string;
   predictionReviewDate: string | null;
+  predictionProbability: number | null;
+  predictionIndicators: PredictionIndicator[];
   verdict: string;
 };
 
@@ -976,6 +1162,202 @@ export async function runMetaAnalysisLLM(input: RunMetaInput): Promise<MetaAnaly
     predictionCondition: obj.predictionCondition as string,
     predictionFalsification: obj.predictionFalsification as string,
     predictionReviewDate: reviewDate ?? null,
+    predictionProbability: normalizeProbability(obj.predictionProbability),
+    predictionIndicators: normalizeIndicators(obj.predictionIndicators),
     verdict: obj.verdict as string,
+  };
+}
+
+/*
+ * ============================================================================
+ * DAILY BRIEF (ACH) — Resumen diario.
+ * ============================================================================
+ */
+export type DailyBriefItem = {
+  title: string;
+  threadId: number | null;
+  eventIds: number[];
+  predictionIds: number[];
+  whyNow: string;
+  hypotheses: Array<{ label: string; text: string }>;
+  decidedBy: string;
+};
+
+export type DailyBriefResult = {
+  headline: string;
+  overview: string;
+  items: DailyBriefItem[];
+  watchNext: string;
+};
+
+export async function generateDailyBriefLLM(
+  input: DailyBriefPromptInput,
+  opts?: { retry?: boolean }
+): Promise<DailyBriefResult> {
+  let userPrompt = buildDailyBriefPrompt(input);
+  if (opts?.retry) {
+    userPrompt += `\n\n⚠️ TU INTENTO ANTERIOR FUE RECHAZADO (JSON inválido, incompleto o en idioma distinto del español). Vuelve a responder EXCLUSIVAMENTE con el JSON completo, con 3-7 items, cada uno con 2-4 hipótesis, y TODO en español.`;
+  }
+
+  const completion = await client.chat.completions.create({
+    model: MODEL_SMART,
+    reasoning_effort: "high",
+    // @ts-expect-error — extra_body no está en los tipos del SDK de OpenAI
+    extra_body: { thinking: { type: "enabled" } },
+    max_tokens: 10000,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: DAILY_BRIEF_PROMPT },
+      { role: "user", content: userPrompt },
+    ],
+  });
+
+  const raw = completion.choices[0]?.message?.content;
+  const finishReason = completion.choices[0]?.finish_reason ?? "unknown";
+  console.log(`   [deepseek/brief] finish_reason="${finishReason}" | tokens=${completion.usage?.total_tokens ?? "?"}`);
+
+  if (!raw) throw new Error("DeepSeek (brief) devolvió una respuesta vacía.");
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    try {
+      const fs = await import("fs");
+      const path = await import("path");
+      const logsDir = path.join(process.cwd(), "logs");
+      if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
+      const ts = new Date().toISOString().replace(/[:.]/g, "-");
+      fs.writeFileSync(
+        path.join(logsDir, `failed-brief-${ts}.json`),
+        JSON.stringify({ briefDate: input.briefDate, finishReason, parseError: errMsg, raw }, null, 2),
+        "utf8"
+      );
+    } catch {
+      /* best-effort */
+    }
+    throw new Error(`DeepSeek (brief) no devolvió JSON válido (${errMsg})`);
+  }
+
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("DeepSeek (brief) devolvió un valor no-objeto");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const missing = ["headline", "overview", "items", "watchNext"].filter((k) => !(k in obj));
+  if (missing.length > 0) {
+    throw new Error(`DeepSeek (brief) devolvió JSON incompleto. Faltan: ${missing.join(", ")}`);
+  }
+
+  const validThreadIds = new Set(input.analyses.map((a) => a.threadId));
+  const validEventIds = new Set(input.events.map((e) => e.id));
+  const validPredictionIds = new Set(input.openPredictions.map((p) => p.id));
+
+  const items: DailyBriefItem[] = [];
+  if (Array.isArray(obj.items)) {
+    for (const it of obj.items) {
+      if (!it || typeof it !== "object") continue;
+      const o = it as Record<string, unknown>;
+      const title = typeof o.title === "string" ? o.title.trim() : "";
+      const whyNow = typeof o.whyNow === "string" ? o.whyNow.trim() : "";
+      const decidedBy = typeof o.decidedBy === "string" ? o.decidedBy.trim() : "";
+      if (!title) continue;
+      const hyps: Array<{ label: string; text: string }> = [];
+      if (Array.isArray(o.hypotheses)) {
+        for (const h of o.hypotheses) {
+          if (!h || typeof h !== "object") continue;
+          const ho = h as Record<string, unknown>;
+          const text = typeof ho.text === "string" ? ho.text.trim() : "";
+          if (!text) continue;
+          const label = typeof ho.label === "string" && ho.label.trim() ? ho.label.trim().slice(0, 8) : `H${hyps.length + 1}`;
+          hyps.push({ label, text: text.slice(0, 600) });
+        }
+      }
+      const tid = typeof o.threadId === "number" && validThreadIds.has(o.threadId) ? o.threadId : null;
+      const evIds = Array.isArray(o.eventIds)
+        ? (o.eventIds.filter((x): x is number => typeof x === "number" && validEventIds.has(x)))
+        : [];
+      const prIds = Array.isArray(o.predictionIds)
+        ? (o.predictionIds.filter((x): x is number => typeof x === "number" && validPredictionIds.has(x)))
+        : [];
+      items.push({
+        title: title.slice(0, 300),
+        threadId: tid,
+        eventIds: evIds,
+        predictionIds: prIds,
+        whyNow: whyNow.slice(0, 800),
+        hypotheses: hyps.slice(0, 5),
+        decidedBy: decidedBy.slice(0, 800),
+      });
+    }
+  }
+  if (items.length === 0) {
+    throw new Error("DeepSeek (brief) devolvió 0 items válidos");
+  }
+
+  return {
+    headline: String(obj.headline).trim().slice(0, 300),
+    overview: String(obj.overview).trim().slice(0, 1500),
+    items,
+    watchNext: String(obj.watchNext).trim().slice(0, 1200),
+  };
+}
+
+/*
+ * ============================================================================
+ * PREDICTION TRACKER — Revisa una predicción abierta frente a evidencia nueva.
+ * ============================================================================
+ */
+export async function trackPredictionLLM(input: {
+  statement: string;
+  condition: string | null;
+  falsificationCondition: string | null;
+  reviewDate: string | null;
+  probability: number;
+  indicators: PredictionIndicator[];
+  newEvents: Array<{
+    eventDate: string;
+    eventType: string | null;
+    actor: string | null;
+    counterpart: string | null;
+    description: string;
+    breaksPattern: boolean;
+  }>;
+  newArticles: Array<{ bias: string; sourceName: string; title: string; fetchedAt: string }>;
+  today: string;
+}): Promise<{ direction: "sube" | "baja" | "igual"; probabilityAfter: number; triggeredIndicators: string[]; rationale: string }> {
+  const userPrompt = buildPredictionTrackerPrompt(input);
+  const completion = await client.chat.completions.create({
+    model: MODEL_FAST,
+    temperature: 0.2,
+    max_tokens: 1500,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: PREDICTION_TRACKER_PROMPT },
+      { role: "user", content: userPrompt },
+    ],
+  });
+
+  const raw = completion.choices[0]?.message?.content;
+  if (!raw) throw new Error("DeepSeek (tracker) devolvió respuesta vacía");
+  const obj = JSON.parse(raw) as Record<string, unknown>;
+
+  const probAfter = normalizeProbability(obj.probabilityAfter);
+  if (probAfter === null) throw new Error("DeepSeek (tracker): probabilityAfter inválida");
+  // Tope de movimiento por revisión: ±35 puntos (evita oscilaciones de ruido).
+  const clamped = Math.min(input.probability + 35, Math.max(input.probability - 35, probAfter));
+  let direction: "sube" | "baja" | "igual" =
+    clamped > input.probability ? "sube" : clamped < input.probability ? "baja" : "igual";
+  const rawDir = String(obj.direction ?? "").toLowerCase();
+  if (clamped === input.probability) direction = "igual";
+  else if (rawDir === "sube" || rawDir === "baja") direction = rawDir;
+
+  return {
+    direction,
+    probabilityAfter: clamped,
+    triggeredIndicators: Array.isArray(obj.triggeredIndicators)
+      ? obj.triggeredIndicators.map((x) => String(x)).filter((s) => s.trim()).slice(0, 6)
+      : [],
+    rationale: typeof obj.rationale === "string" && obj.rationale.trim() ? obj.rationale.trim().slice(0, 800) : "Sin motivo detallado.",
   };
 }

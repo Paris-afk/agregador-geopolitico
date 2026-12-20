@@ -174,6 +174,51 @@ async function main() {
   }
 
   /*
+   * FASE 3c: SEGUIMIENTO CONTINUO DE PREDICCIONES ABIERTAS (v2)
+   *
+   * Revisa las predicciones con probabilidad declarada contra la evidencia
+   * nueva de su teatro (prefiltro en código; solo llama al modelo si hay
+   * coincidencia). Best-effort: si falla, el pipeline continúa.
+   */
+  console.log("\n📈 FASE 3c — SEGUIMIENTO DE PREDICCIONES ABIERTAS\n");
+  const t3c = Date.now();
+
+  try {
+    const { updateOpenPredictions } = await import("../lib/prediction-tracker");
+    const tr = await updateOpenPredictions();
+    console.log(
+      `\n✅ SEGUIMIENTO COMPLETADO — ${tr.updated} actualizadas de ${tr.checked} revisadas (${tr.skipped} sin novedad, ${tr.failed} fallidas) en ${((Date.now() - t3c) / 1000).toFixed(1)}s`
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`\n❌ SEGUIMIENTO DE PREDICCIONES FALLÓ: ${msg}`);
+    console.error("El seguimiento puede relanzarse en la próxima corrida diaria.");
+  }
+
+  /*
+   * FASE 3d: RESUMEN DIARIO (briefing ACH con hipótesis competidoras)
+   *
+   * Se genera tras los análisis y el seguimiento. Sin análisis hoy no se
+   * gasta la llamada (se omite con motivo en el log). Best-effort.
+   */
+  console.log("\n🗞 FASE 3d — RESUMEN DIARIO (ACH)\n");
+  const t3d = Date.now();
+
+  try {
+    const { generateDailyBrief } = await import("../lib/brief");
+    const brief = await generateDailyBrief();
+    if (brief.created) {
+      console.log(`\n✅ RESUMEN DIARIO COMPLETADO — id ${brief.id} (${brief.itemsCount} movimientos) en ${((Date.now() - t3d) / 1000).toFixed(1)}s`);
+    } else {
+      console.log(`\n— RESUMEN DIARIO OMITIDO — ${brief.reason}`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`\n❌ RESUMEN DIARIO FALLÓ: ${msg}`);
+    console.error("Puede relanzarse en la próxima corrida diaria.");
+  }
+
+  /*
    * RESUMEN FINAL
    */
   const totalTime = ((Date.now() - pipelineStarted) / 1000).toFixed(1);

@@ -657,3 +657,22 @@ fuentes. No se ha tocado nada: queda anotado para corregir cuando se decida.
   log**.
 - Antes de dar algo por bueno: ¿compila limpio?, ¿verificado con datos
   reales?, ¿los contadores del log reflejan la realidad?
+
+---
+
+## 14. Capas v2 (20-dic-2026)
+
+Detalle completo en `ARCHITECTURE.md` §15. Resumen:
+
+- **Resumen diario ACH** (`/hoy`, `/api/brief`, tabla `daily_briefs`, fase 3d
+  del job diario, `npm run script:brief -- [fecha] [--force]`). Formato fijo por
+  movimiento: por qué ahora, H1/H2/H3…, qué lo decide, predicciones afectadas.
+- **Eventos estructurados** en `events` (tipo, actor, contraparte, países,
+  perspectivas, rompe-patrón), extraídos en el JSON del análisis.
+- **Predicciones v2**: probabilidad 0-100, indicadores, tabla
+  `prediction_updates`, tracker diario (fase 3c), máx. 3 preguntas clave por
+  teatro, Brier + calibración por tramos, bias que anticipó cada resuelta.
+- **Actores y arquitecturas** (`actors`, `architectures`): perfiles vivos y
+  órdenes regionales con estado; se actualizan en el análisis.
+- **`stale`**: artículos `pending`/`deferred` con más de 7 días no se
+  clasifican (`npm run script:mark-stale`, aplicar con `STALE_APPLY=1`).

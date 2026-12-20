@@ -29,6 +29,11 @@ type Prediction = {
   resolution: string | null;
   resolvedAt: string | null;
   createdAt: string;
+  probability: number | null;
+  probabilityInitial: number | null;
+  indicators: string | null;
+  lastCheckedAt: string | null;
+  resolvedBias: string | null;
 };
 
 type Stats = {
@@ -39,6 +44,9 @@ type Stats = {
   unverifiable: number;
   bySourceType: Record<string, { total: number; confirmed: number; falsified: number; unverifiable: number }>;
   byThread: Array<{ threadId: number | null; title: string; total: number; confirmed: number; falsified: number }>;
+  brier: { score: number | null; sample: number };
+  calibration: Array<{ range: string; count: number; avgPredicted: number | null; observedRate: number | null }>;
+  resolvedBiasCounts: Record<string, number>;
 };
 
 type ThemeMode = "auto" | "light" | "dark";
@@ -222,13 +230,22 @@ function PredictionRow({ p, statusBadge, highlight }: { p: Prediction; statusBad
           <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--muted)" }}>
             {p.sourceType === "meta" ? "Sistémica" : (p.threadTitle ?? `Teatro ${p.threadId}`)}
           </span>
-          <span style={{ display: "inline-block", padding: "2px 8px", border: "1px solid", borderRadius: 2, fontSize: 9.5, letterSpacing: ".12em", fontWeight: 600, ...parseCss(badge.cls) }}>
-            {badge.label}
+          <span className="flex items-center gap-2">
+            {p.probability !== null && p.probability !== undefined && (
+              <span className={`${ibmPlexMono.className}`} style={{ display: "inline-block", padding: "2px 8px", border: "1px solid var(--accent)", borderRadius: 2, fontSize: 9.5, letterSpacing: ".1em", fontWeight: 600, color: "var(--accent)" }}>
+                {p.probability}%
+              </span>
+            )}
+            <span style={{ display: "inline-block", padding: "2px 8px", border: "1px solid", borderRadius: 2, fontSize: 9.5, letterSpacing: ".12em", fontWeight: 600, ...parseCss(badge.cls) }}>
+              {badge.label}
+            </span>
           </span>
         </div>
         <p style={{ margin: "12px 0 0", fontSize: 16, lineHeight: 1.5, color: "var(--fg-strong)", fontWeight: 500, textWrap: "pretty" }}>{p.statement}</p>
         <div className={`${ibmPlexMono.className}`} style={{ marginTop: 8, fontSize: 9.5, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--faint)" }}>
           {p.reviewDate ? `Revisión: ${p.reviewDate}` : "Sin fecha de revisión"} {p.resolvedAt ? ` · Resuelta: ${p.resolvedAt.slice(0, 10)}` : ""}
+          {p.status === "pending" && p.lastCheckedAt ? ` · Seguimiento: ${p.lastCheckedAt.slice(0, 10)}` : ""}
+          {p.resolvedBias ? ` · Anticipada por: ${p.resolvedBias}` : ""}
         </div>
       </div>
     </Link>
@@ -265,6 +282,48 @@ function TrackRecord({ stats }: { stats: Stats }) {
             {type === "thread" ? "Teatro" : "Sistémica"}: {s.total} totales · {s.confirmed} confirmadas · {s.falsified} falsadas · {s.unverifiable} inverificables
           </div>
         ))}
+      </div>
+
+      {/* CALIBRACIÓN — Brier score y fiabilidad por tramos */}
+      <div style={{ marginBottom: 16 }}>
+        <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 8 }}>Calibración</div>
+        {stats.brier && stats.brier.sample > 0 ? (
+          <>
+            <div className={`${ibmPlexMono.className}`} style={{ fontSize: 12, color: "var(--fg)", marginBottom: 8 }}>
+              Brier score: <b>{stats.brier.score !== null ? stats.brier.score.toFixed(3) : "—"}</b> · muestra {stats.brier.sample} resueltas con probabilidad (0 = perfecto; menor es mejor)
+            </div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ borderCollapse: "collapse", width: "100%", maxWidth: 560 }}>
+                <thead>
+                  <tr>
+                    {["Tramo", "N", "Prob. media", "Acierto"].map((h) => (
+                      <th key={h} className={`${ibmPlexMono.className}`} style={{ textAlign: "left", fontSize: 9, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--faint)", padding: "4px 8px", borderBottom: "1px solid var(--line)" }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {stats.calibration.map((b) => (
+                    <tr key={b.range}>
+                      <td className={`${ibmPlexMono.className}`} style={{ fontSize: 11, padding: "4px 8px", color: "var(--fg)", borderBottom: "1px solid var(--line)" }}>{b.range}</td>
+                      <td className={`${ibmPlexMono.className}`} style={{ fontSize: 11, padding: "4px 8px", color: "var(--fg)", borderBottom: "1px solid var(--line)" }}>{b.count}</td>
+                      <td className={`${ibmPlexMono.className}`} style={{ fontSize: 11, padding: "4px 8px", color: "var(--fg)", borderBottom: "1px solid var(--line)" }}>{b.avgPredicted !== null ? `${Math.round(b.avgPredicted)}%` : "—"}</td>
+                      <td className={`${ibmPlexMono.className}`} style={{ fontSize: 11, padding: "4px 8px", color: "var(--fg)", borderBottom: "1px solid var(--line)" }}>{b.observedRate !== null ? `${Math.round(b.observedRate * 100)}%` : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <div className={`${ibmPlexMono.className}`} style={{ fontSize: 12, color: "var(--muted)" }}>
+            Sin resueltas con probabilidad declarada todavía (se puntúan las predicciones v2 al resolverse).
+          </div>
+        )}
+        {stats.resolvedBiasCounts && Object.keys(stats.resolvedBiasCounts).length > 0 && (
+          <div className={`${ibmPlexMono.className}`} style={{ fontSize: 12, color: "var(--fg)", marginTop: 10 }}>
+            Perspectiva que lo anticipó: {Object.entries(stats.resolvedBiasCounts).map(([b, n]) => `${b} (${n})`).join(" · ")}
+          </div>
+        )}
       </div>
 
       {/* Por teatro */}

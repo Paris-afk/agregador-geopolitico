@@ -48,6 +48,34 @@ export const DOMAINS_VOCABULARY = [
 export type DomainValue = (typeof DOMAINS_VOCABULARY)[number];
 
 /*
+ * VOCABULARIO CERRADO DE TIPOS DE EVENTO (capa de eventos).
+ * El modelo debe elegir SOLO de esta lista; en código se normaliza.
+ */
+export const EVENT_TYPES = [
+  "visita",
+  "acuerdo",
+  "sancion",
+  "cambio_gobierno",
+  "nombramiento",
+  "declaracion",
+  "despliegue_militar",
+  "eleccion",
+  "ataque",
+  "otro",
+] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+
+export const ARCHITECTURE_STATUSES = ["consolidandose", "estable", "erosionandose"] as const;
+export type ArchitectureStatus = (typeof ARCHITECTURE_STATUSES)[number];
+
+export const ARCHITECTURE_EFFECTS = ["refuerza", "erosiona", "sin_cambio"] as const;
+export type ArchitectureEffect = (typeof ARCHITECTURE_EFFECTS)[number];
+
+export function eventsVocabularyText(): string {
+  return EVENT_TYPES.join(", ");
+}
+
+/*
  * Formatea la lista como texto legible para inyectarla en los prompts
  * (analista y backfill), con la descripción entre paréntesis.
  */
@@ -114,6 +142,15 @@ Si se te proporciona un CONTEXTO PREVIO (MEMORIA DEL HILO), compáralo con los n
 Produce UNA predicción concreta, en UNA SOLA proposición, con CONDICIÓN DE FALSACIÓN EXPLÍCITA y HORIZONTE TEMPORAL FUTURO (respecto a la fecha de HOY indicada arriba). Prohibido usar fechas pasadas o ambiguas. Prohibido "y además" o enumeraciones: un solo sujeto, un solo verbo, un solo resultado observable. La falsación es el complemento lógico exacto del enunciado. Si predices "X firmará Y antes de la fecha", la falsación es "X NO firma Y antes de la fecha". Los campos van en predictionStatement / predictionCondition / predictionFalsification / predictionReviewDate.
 Además, marca "againstInertia" como true si la predicción va CONTRA el comportamiento histórico del actor (ej: predecir que un estado abandona un activo estratégico irremplazable por un anuncio, sin evidencia material del cambio). false si es continuista con la trayectoria del actor.
 
+6b. INTENCIÓN ESTRATÉGICA, ARQUITECTURA, EVENTOS Y ACTORES
+Además de qué ocurrió, explica POR QUÉ actúa cada actor: qué busca MATERIALMENTE con este movimiento y si refuerza, reconfigura o erosiona una arquitectura regional existente (un orden durable de alianzas, rutas, energía o seguridad; ej. "arquitectura de seguridad del Mediterráneo oriental"). Formula hipótesis de intención, no afirmes intenciones sin evidencia. Ante un CAMBIO DE GOBIERNO o de liderazgo, pregúntate si la política de arquitectura sobrevive al relevo, se continúa o se rompe.
+- strategicIntent: 1-3 frases en español con tu hipótesis de intención estratégica del actor principal en este análisis (y la lectura alternativa si es fuerte).
+- events: 0 a 3 hechos DISCRETOS de los artículos de hoy (no interpretaciones). eventDate (YYYY-MM-DD, nunca futura), eventType (SOLO de esta lista: ${eventsVocabularyText()}), actor, counterpart (o null), description (una frase en español), breaksPattern (true solo si el hecho rompe el patrón previo del actor respecto a la memoria). Si no hay hechos discretos nuevos, devuelve [].
+- actorUpdates: 0 a 4 actores cuyo perfil deba crearse o actualizarse con lo sabido hoy: { name, type (estado|supranacional|no_estatal|empresa|otro), interests, redLines, strategy, government, governmentChange (null si no cambió) }. Si hay un evento cambio_gobierno, DEBES incluir ese actor con government y governmentChange.
+- architectureUpdates: 0 a 3 arquitecturas regionales afectadas por los hechos de hoy: { name, purpose, members (array de actores/países), status (consolidandose|estable|erosionandose), effect (refuerza|erosiona|sin_cambio), note }. Si te refieres a una arquitectura ya conocida, usa EXACTAMENTE el mismo name.
+- predictionProbability: entero 0-100, tu probabilidad subjetiva de que la predicción se cumpla. Calibra: 50 = moneda al aire; >80 solo con evidencia material fuerte.
+- predictionIndicators: 2-4 indicadores observables que distinguen si la predicción avanza: [{ "texto": "si X, sube / si Y, baja", "efecto": "sube"|"baja" }]. Cada uno debe ser un hecho verificable y fechable, no una opinión.
+
 7. VEREDICTO
 Da tu veredicto final sin diplomacia, sin eufemismos, sin ambigüedad. Sé directo, crudo y realista. Cínico pero basado en evidencia de los artículos, no en opinión gratuita. Contundente pero sustentado.
 
@@ -131,6 +168,21 @@ Responde ÚNICA Y EXCLUSIVAMENTE con un objeto JSON válido. No incluyas markdow
   "predictionFalsification": "La negación exacta del statement (qué observable la refutaría de forma binaria)",
   "predictionReviewDate": "Fecha ISO (YYYY-MM-DD) de revisión, OBLIGATORIAMENTE posterior a HOY, entre 30 y 180 días, Y NUNCA anterior a ninguna fecha límite mencionada en predictionStatement.",
   "againstInertia": true,
+  "predictionProbability": 65,
+  "predictionIndicators": [
+    { "texto": "si X ocurre antes de la fecha, sube", "efecto": "sube" },
+    { "texto": "si Y ocurre, baja", "efecto": "baja" }
+  ],
+  "strategicIntent": "Hipótesis de intención estratégica del actor principal (1-3 frases en español)",
+  "events": [
+    { "eventDate": "YYYY-MM-DD", "eventType": "visita", "actor": "Actor", "counterpart": "Contraparte o null", "description": "Hecho discreto en una frase", "breaksPattern": false }
+  ],
+  "actorUpdates": [
+    { "name": "Actor", "type": "estado", "interests": "…", "redLines": "…", "strategy": "…", "government": "…", "governmentChange": null }
+  ],
+  "architectureUpdates": [
+    { "name": "Nombre de la arquitectura", "purpose": "…", "members": ["País A", "País B"], "status": "estable", "effect": "refuerza|erosiona|sin_cambio", "note": "…" }
+  ],
   "verdict": "Veredicto final contundente en español (una frase directa)",
   "newState": "Síntesis ACTUALIZADA del estado del hilo. Integra lo que ya se sabía (si hay memoria previa) con lo nuevo. MÁXIMO ~350 PALABRAS. No es un archivo histórico: comprime y resume lo viejo, integra lo nuevo, y produce una fotografía concisa del estado actual del teatro. Incluye: actores clave y sus posiciones actuales, tendencia detectada (escalada, estabilización, desescalada), y próximos puntos de inflexión esperados.",
   "countries": ["GR", "TR", "CY"],
@@ -180,7 +232,7 @@ export function sanitizeForPrompt(text: string): string {
     .trim();
 }
 
-export function buildUserPrompt(input: {
+export type AnalystPromptInput = {
   threadTitle: string;
   threadState: string | null;
   articles: Array<{
@@ -199,7 +251,33 @@ export function buildUserPrompt(input: {
     rationale: string;
     strength: number;
   }>;
-}): string {
+  /* Capa de actores/arquitecturas: perfiles conocidos para actualizar sin duplicar. */
+  knownActors?: Array<{
+    name: string;
+    type?: string | null;
+    interests?: string | null;
+    redLines?: string | null;
+    strategy?: string | null;
+    government?: string | null;
+    lastGovernmentChange?: string | null;
+  }>;
+  knownArchitectures?: Array<{
+    name: string;
+    purpose?: string | null;
+    members?: string | null;
+    status?: string | null;
+    statusNote?: string | null;
+  }>;
+  /* Preguntas clave abiertas del teatro (predicciones vigentes). */
+  openQuestions?: Array<{
+    id: number;
+    statement: string;
+    probability: number | null;
+    reviewDate: string | null;
+  }>;
+};
+
+export function buildUserPrompt(input: AnalystPromptInput): string {
   const memorySection = input.threadState
     ? `CONTEXTO PREVIO (MEMORIA DEL HILO):\n${sanitizeForPrompt(input.threadState)}\n\nCompara los artículos nuevos con esta trayectoria. Detecta si algún actor ha cambiado su comportamiento respecto al patrón anterior.`
     : "No hay análisis previo de este hilo. Este es el primer análisis.";
@@ -236,11 +314,49 @@ ${(input.connectedThreads ?? [])
 Tienes el contexto de teatros CONECTADOS a este. Úsalos para detectar si el actor principal está ejecutando un PATRÓN TRANSVERSAL: si hace lo mismo en varios frentes, no es una decisión aislada, es una estrategia. Menciona la conexión cuando sea relevante.`
     : "";
 
+  /*
+   * ACTORES Y ARQUITECTURAS CONOCIDAS — capa de entidades. El analista debe
+   * actualizar perfiles existentes (mismo name) en vez de inventar duplicados.
+   */
+  const actorsSection = (input.knownActors ?? []).length
+    ? `ACTORES CONOCIDOS (perfiles previos; actualízalos en actorUpdates solo si hay información nueva hoy):
+${(input.knownActors ?? [])
+  .map(
+    (a) =>
+      `- ${a.name} [${a.type ?? "otro"}]: intereses: ${a.interests ?? "—"} | líneas rojas: ${a.redLines ?? "—"} | estrategia: ${a.strategy ?? "—"} | gobierno: ${a.government ?? "—"}${a.lastGovernmentChange ? ` | último cambio de gobierno: ${a.lastGovernmentChange}` : ""}`
+  )
+  .join("\n")}`
+    : "ACTORES CONOCIDOS: ninguno todavía (crea los perfiles relevantes en actorUpdates).";
+
+  const architecturesSection = (input.knownArchitectures ?? []).length
+    ? `ARQUITECTURAS CONOCIDAS (órdenes/arquitecturas regionales; usa EXACTAMENTE estos nombres si te refieres a ellas):
+${(input.knownArchitectures ?? [])
+  .map(
+    (a) =>
+      `- ${a.name} [${a.status ?? "estable"}]: propósito: ${a.purpose ?? "—"} | miembros: ${a.members ?? "—"}${a.statusNote ? ` | nota: ${a.statusNote}` : ""}`
+  )
+  .join("\n")}`
+    : "ARQUITECTURAS CONOCIDAS: ninguna todavía (describe las afectadas en architectureUpdates).";
+
+  const questionsSection = (input.openQuestions ?? []).length
+    ? `PREGUNTAS CLAVE ABIERTAS DE ESTE TEATRO (predicciones vigentes; NO las dupliques):
+${(input.openQuestions ?? [])
+  .map((q) => `- #${q.id} [prob ${q.probability ?? "?"}%] ${q.statement} (revisión ${q.reviewDate ?? "—"})`)
+  .join("\n")}
+Si alguna sigue vigente, NO propongas una predicción nueva que la repita. Propón UNA nueva solo si todas están agotadas/resueltas o si un hecho nuevo exige una pregunta distinta.`
+    : "";
+
   return `HILO GEOPOLÍTICO: ${input.threadTitle}
 
 ${memorySection}
 
 ${connectedSection}
+
+${actorsSection}
+
+${architecturesSection}
+
+${questionsSection}
 
 ARTÍCULOS A ANALIZAR:
 ${articlesBlock}
@@ -256,26 +372,7 @@ Los artículos anteriores pueden estar en inglés, chino, ruso, turco, griego o 
  * una respuesta en idioma incorrecto. Añade una instrucción de idioma mucho
  * más contundente, porque la respuesta anterior se contaminó.
  */
-export function buildUserPromptRetry(input: {
-  threadTitle: string;
-  threadState: string | null;
-  articles: Array<{
-    sourceName: string;
-    bias: string;
-    title: string;
-    content: string;
-    hasFullText?: boolean;
-  }>;
-  connectedThreads?: Array<{
-    id: number;
-    title: string;
-    state: string | null;
-    verdict: string | null;
-    linkType: string;
-    rationale: string;
-    strength: number;
-  }>;
-}): string {
+export function buildUserPromptRetry(input: AnalystPromptInput): string {
   const base = buildUserPrompt(input);
   return `${base}
 
@@ -371,11 +468,33 @@ export function buildClassifierPrompt(input: {
   articles: Array<{ id: number; sourceName: string; bias: string; title: string; content: string }>;
   existingThreads: Array<{ id: number; title: string; description: string | null }>;
 }): string {
+  /*
+   * TRUNCADO DE SEGURIDAD: algunos feeds traen contenidos enormes (HTML
+   * entero, transcripciones). Un solo artículo gigante puede reventar la
+   * ventana de contexto del modelo (error 400 "maximum context length").
+   * Clasificar no necesita el cuerpo completo: 1.200 caracteres por
+   * artículo y 300 por descripción de hilo bastan.
+   */
+  const MAX_ARTICLE_CHARS = 1200;
+  const MAX_DESC_CHARS = 300;
+  const trimmedThreads = input.existingThreads.map((t) => ({
+    id: t.id,
+    title: t.title,
+    description: (t.description ?? "").slice(0, MAX_DESC_CHARS) || null,
+  }));
+  const trimmedArticles = input.articles.map((a) => ({
+    id: a.id,
+    sourceName: a.sourceName,
+    bias: a.bias,
+    title: a.title,
+    content: sanitizeForPrompt(a.content ?? "").slice(0, MAX_ARTICLE_CHARS),
+  }));
+
   return `HILOS EXISTENTES (asigna artículos a estos threadId si aplican):
-${JSON.stringify(input.existingThreads, null, 2)}
+${JSON.stringify(trimmedThreads, null, 2)}
 
 ARTÍCULOS A CLASIFICAR (usa articleId para identificarlos):
-${JSON.stringify(input.articles, null, 2)}
+${JSON.stringify(trimmedArticles, null, 2)}
 
 Clasifica cada artículo. Responde EXCLUSIVAMENTE con el objeto JSON.`;
 }
@@ -689,8 +808,15 @@ FORMATO DE RESPUESTA (JSON obligatorio, sin markdown):
   "predictionCondition": "El desencadenante observable que dispara ese evento",
   "predictionFalsification": "La negación exacta del statement: qué observable refutaría la predicción de forma binaria (ej: 'La predicción se falsa si antes del 15 de enero de 2027 Turquía NO firma tal acuerdo')",
   "predictionReviewDate": "Fecha ISO (YYYY-MM-DD) de revisión. OBLIGATORIAMENTE posterior a HOY, entre 30 y 180 días en el futuro, Y NUNCA anterior a ninguna fecha límite mencionada en el enunciado. Si el statement dice 'antes del 31 de diciembre de 2026', reviewDate debe ser >= esa fecha.",
+  "predictionProbability": 60,
+  "predictionIndicators": [
+    { "texto": "si X ocurre antes de la fecha, sube", "efecto": "sube" },
+    { "texto": "si Y ocurre, baja", "efecto": "baja" }
+  ],
   "verdict": "Veredicto brutal sobre hacia dónde va el tablero (1 frase contundente)"
-}`;
+}
+
+Calibra predictionProbability (0-100) con honestidad: 50 = moneda al aire; >80 solo con evidencia material fuerte. predictionIndicators: 2-4 hechos observables que muevan la probabilidad (efecto "sube" o "baja").`;
 }
 
 export function buildMetaPrompt(input: {
@@ -755,11 +881,13 @@ REGLAS ESTRICTAS:
 - Usa UNVERIFIABLE solo cuando la evidencia disponible no permite saber si ocurrió o no (p.ej. el hecho sería privado o no cubierto por las fuentes).
 - Sé severo. Un track record inflado no vale nada. Es preferible reconocer un fallo que conceder un acierto dudoso.
 - Justifica en 2-3 frases citando los hechos concretos de la evidencia. Si falsas la predicción, di qué ocurrió en su lugar.
+- PERSPECTIVA QUE LO ANTICIPÓ: si la predicción se resolvió (confirmed o falsified), identifica cuál de los "bias" indicados en la evidencia anticipó mejor el desenlace (la perspectiva que lo vio venir). Usa EXACTAMENTE uno de los valores de bias listados o "ninguna" si no se puede atribuir.
 
 FORMATO DE RESPUESTA (JSON obligatorio, sin markdown):
 {
   "status": "confirmed" | "falsified" | "unverifiable",
-  "resolution": "Justificación en 2-3 frases citando hechos concretos de la evidencia"
+  "resolution": "Justificación en 2-3 frases citando hechos concretos de la evidencia",
+  "resolvedBias": "uno de los bias disponibles | ninguna"
 }`;
 
 export function buildPredictionEvaluatorPrompt(input: {
@@ -770,6 +898,7 @@ export function buildPredictionEvaluatorPrompt(input: {
   createdAt: string;
   today: string;
   evidence: string;
+  availableBiases?: string[];
 }): string {
   return `El ${new Date(input.createdAt).toLocaleDateString("es-ES", { year: "numeric", month: "long", day: "numeric" })} se hizo esta predicción:
 
@@ -778,11 +907,12 @@ CONDICIÓN QUE LA DISPARABA: ${input.condition ?? "—"}
 SE CONSIDERARÍA FALSADA SI: ${input.falsificationCondition ?? "—"}
 FECHA DE REVISIÓN: ${input.reviewDate ?? "—"}
 HOY ES ${input.today}.
+BIAS DISPONIBLES EN LA EVIDENCIA: ${(input.availableBiases ?? []).join(", ") || "—"}
 
 AQUÍ ESTÁ LA EVIDENCIA POSTERIOR A LA PREDICCIÓN:
 ${input.evidence}
 
-Determina si la predicción se CONFIRMÓ, se FALSÓ, o es INVERIFICABLE. Responde EXCLUSIVAMENTE con el JSON.`;
+Determina si la predicción se CONFIRMÓ, se FALSÓ, o es INVERIFICABLE, y qué bias la anticipó. Responde EXCLUSIVAMENTE con el JSON.`;
 }
 
 /*
@@ -840,4 +970,258 @@ CONTEXTO:
 ${input.context}
 
 Destruye esta predicción si puedes. Responde EXCLUSIVAMENTE con el JSON.`;
+}
+
+/*
+ * ============================================================================
+ * DAILY_BRIEF_PROMPT — Resumen diario en formato ACH (Análisis de Hipótesis
+ * Competidoras).
+ * ============================================================================
+ *
+ * No es un resumen de noticias: es el DELTA del día (qué cambió respecto a
+ * ayer y por qué importa). Cada movimiento lleva 2-4 hipótesis rivales y los
+ * indicadores observables que las distinguen ("qué lo decide").
+ */
+export const DAILY_BRIEF_PROMPT = `Eres el jefe de la célula de inteligencia de un think tank. Produces el BRIEFING DIARIO: la lectura del día para quien toma decisiones. NO es un resumen de noticias: es lo que ha CAMBIADO hoy y POR QUÉ importa.
+
+Recibes:
+- Los análisis de teatros generados hoy (resumen, veredicto, desviación, intención estratégica, tension).
+- Los eventos discretos extraídos hoy (actor, tipo, contraparte, descripción, si rompen patrón).
+- Las predicciones abiertas (id, probabilidad, fecha de revisión) y sus actualizaciones de hoy.
+- El briefing de ayer (titular y síntesis) para medir el DELTA.
+- Actores y arquitecturas actualizados.
+
+MÉTODO — ANÁLISIS DE HIPÓTESIS COMPETIDORAS (ACH):
+1. Selecciona los 3-7 MOVIMIENTOS de más peso del día (no todos). Cada uno es un hecho con intención estratégica en juego.
+2. Para cada uno formula 2-4 hipótesis RIVALES reales (H1, H2, H3...) sobre qué persigue el actor: mantener su estatus, conservar una arquitectura regional, reconfigurarla incluyendo o excluyendo a un rival, señal a un tercero, presión sobre un aliado, ruptura de una arquitectura que él mismo creó, etc.
+3. "decidedBy": los indicadores observables que distinguen entre las hipótesis, concretos y verificables en los próximos días o semanas (p. ej. "¿el comunicado menciona el formato trilateral? ¿habrá una visita israelí a Ankara? ¿se convoca la cumbre?").
+4. "whyNow": qué ha cambiado hoy que hace relevante el movimiento ahora.
+5. Relaciona las predicciones abiertas afectadas por su id en predictionIds ([] si ninguna).
+
+REGLA DE DELTA: no repitas lo que ya decía el briefing de ayer salvo que haya cambiado; si el día es tranquilo, dilo en overview y trabaja con lo poco que haya cambiado.
+
+IDIOMA: TODO en ESPAÑOL (los campos son legibles por un lector hispanohablante; nunca respondas en el idioma de las fuentes).
+
+FORMATO DE RESPUESTA (JSON obligatorio, sin markdown):
+{
+  "headline": "Titular editorial del día (1 frase, ~20 palabras, sin sensacionalismo)",
+  "overview": "Qué ha cambiado hoy respecto a ayer y por qué importa (2-4 frases)",
+  "items": [
+    {
+      "title": "Tema: subtítulo breve (ej. 'Grecia–Israel: visita tras el cambio de gobierno')",
+      "threadId": 123,
+      "eventIds": [1, 2],
+      "predictionIds": [45],
+      "whyNow": "Por qué ahora (1-2 frases)",
+      "hypotheses": [
+        { "label": "H1", "text": "Hipótesis rival en 1-2 frases" },
+        { "label": "H2", "text": "Hipótesis rival en 1-2 frases" },
+        { "label": "H3", "text": "Hipótesis rival en 1-2 frases" }
+      ],
+      "decidedBy": "Qué observables distinguen las hipótesis (1-2 frases, preguntas concretas)"
+    }
+  ],
+  "watchNext": "Lo que hay que vigilar mañana (1-3 frases)"
+}
+
+REGLAS ESTRICTAS:
+- 3 a 7 items.
+- Cada item con 2 a 4 hipótesis.
+- SOLO hechos presentes en los insumos; no inventes.
+- threadId debe ser uno de los análisis de hoy (o null); eventIds y predictionIds solo de los proporcionados.
+- Destaca en whyNow los eventos con breaksPattern=true o los análisis con desviación.`;
+
+export type DailyBriefPromptInput = {
+  briefDate: string;
+  analyses: Array<{
+    threadId: number;
+    threadTitle: string;
+    summary: string;
+    verdict: string;
+    deviation: string | null;
+    strategicIntent: string | null;
+    tensionLevel: number | null;
+  }>;
+  events: Array<{
+    id: number;
+    threadId: number;
+    eventType: string | null;
+    actor: string | null;
+    counterpart: string | null;
+    description: string;
+    eventDate: string;
+    breaksPattern: boolean;
+  }>;
+  openPredictions: Array<{
+    id: number;
+    threadId: number | null;
+    statement: string;
+    probability: number | null;
+    reviewDate: string | null;
+  }>;
+  recentUpdates: Array<{
+    predictionId: number;
+    direction: string;
+    probabilityBefore: number | null;
+    probabilityAfter: number;
+    rationale: string;
+  }>;
+  yesterday: { briefDate: string; headline: string; overview: string; itemTitles: string[] } | null;
+  actors: Array<{ name: string; type: string; strategy: string | null; government: string | null }>;
+  architectures: Array<{ name: string; status: string; purpose: string | null; statusNote: string | null }>;
+};
+
+export function buildDailyBriefPrompt(input: DailyBriefPromptInput): string {
+  const analysesBlock = input.analyses
+    .map(
+      (a) => `### Teatro ${a.threadId} — ${a.threadTitle} (tensión ${a.tensionLevel ?? "?"})
+Resumen: ${sanitizeForPrompt(a.summary).slice(0, 900)}
+Veredicto: ${a.verdict}
+Desviación: ${a.deviation ?? "—"}
+Intención estratégica: ${a.strategicIntent ?? "—"}`
+    )
+    .join("\n\n");
+
+  const eventsBlock = input.events.length
+    ? input.events
+        .map(
+          (e) =>
+            `- [evento #${e.id}] (teatro ${e.threadId}, ${e.eventDate}, ${e.eventType ?? "otro"}) ${e.actor ?? "?"} → ${e.counterpart ?? "—"}: ${e.description}${e.breaksPattern ? " [ROMPE PATRÓN]" : ""}`
+        )
+        .join("\n")
+    : "Sin eventos discretos hoy.";
+
+  const predictionsBlock = input.openPredictions.length
+    ? input.openPredictions
+        .map(
+          (p) =>
+            `- [predicción #${p.id}] (teatro ${p.threadId ?? "sistémica"}, prob ${p.probability ?? "?"}%, revisión ${p.reviewDate ?? "—"}): ${p.statement}`
+        )
+        .join("\n")
+    : "Sin predicciones abiertas.";
+
+  const updatesBlock = input.recentUpdates.length
+    ? input.recentUpdates
+        .map(
+          (u) =>
+            `- Predicción #${u.predictionId}: ${u.probabilityBefore ?? "?"}% → ${u.probabilityAfter}% (${u.direction}) — ${u.rationale}`
+        )
+        .join("\n")
+    : "Sin actualizaciones de probabilidad hoy.";
+
+  const yesterdayBlock = input.yesterday
+    ? `Briefing de ayer (${input.yesterday.briefDate}):
+Titular: ${input.yesterday.headline}
+Síntesis: ${input.yesterday.overview}
+Movimientos de ayer: ${input.yesterday.itemTitles.join(" | ") || "—"}`
+    : "No hay briefing de ayer (primer resumen diario).";
+
+  const actorsBlock = input.actors.length
+    ? input.actors
+        .map((a) => `- ${a.name} [${a.type}]: estrategia: ${a.strategy ?? "—"} | gobierno: ${a.government ?? "—"}`)
+        .join("\n")
+    : "Sin actores actualizados hoy.";
+
+  const architecturesBlock = input.architectures.length
+    ? input.architectures
+        .map((a) => `- ${a.name} [${a.status}]: ${a.purpose ?? "—"}${a.statusNote ? ` | ${a.statusNote}` : ""}`)
+        .join("\n")
+    : "Sin arquitecturas actualizadas hoy.";
+
+  return `FECHA DEL BRIEFING: ${input.briefDate}
+
+ANÁLISIS DE HOY:
+${analysesBlock || "Sin análisis hoy."}
+
+EVENTOS DE HOY:
+${eventsBlock}
+
+PREDICCIONES ABIERTAS:
+${predictionsBlock}
+
+ACTUALIZACIONES DE PREDICCIÓN DE HOY:
+${updatesBlock}
+
+${yesterdayBlock}
+
+ACTORES ACTUALIZADOS HOY:
+${actorsBlock}
+
+ARQUITECTURAS ACTUALIZADAS HOY:
+${architecturesBlock}
+
+Produce el briefing diario con el método ACH. Responde EXCLUSIVAMENTE con el JSON en ESPAÑOL.`;
+}
+
+/*
+ * ============================================================================
+ * PREDICTION_TRACKER_PROMPT — Seguimiento continuo de una predicción abierta.
+ * ============================================================================
+ */
+export const PREDICTION_TRACKER_PROMPT = `Eres el tracker de predicciones de un think tank. Recibes UNA predicción abierta con su probabilidad actual (0-100) y sus indicadores observables (efecto "sube" o "baja"), y la evidencia NUEVA desde la última revisión (eventos discretos y titulares con su bias). Decide si esa evidencia mueve la probabilidad y en cuánto.
+
+REGLAS:
+- Solo mueve la probabilidad si la evidencia dispara/contradice un indicador o es un hecho material directamente relevante para el enunciado. Ante duda, "igual".
+- Movimientos moderados: máximo ±20 puntos por revisión; solo evidencia decisiva justifica hasta ±35.
+- Mantén la calibración: ni optimismo ni ruido. 50 = moneda al aire; >80 solo con evidencia material fuerte.
+- triggeredIndicators: lista con los indicadores disparados (texto breve); [] si ninguno.
+- rationale: 1-3 frases en español citando el hecho concreto y el indicador afectado.
+- TODO en español. Responde EXCLUSIVAMENTE con el JSON.
+
+FORMATO DE RESPUESTA:
+{
+  "direction": "sube" | "baja" | "igual",
+  "probabilityAfter": 65,
+  "triggeredIndicators": ["..."],
+  "rationale": "..."
+}`;
+
+export function buildPredictionTrackerPrompt(input: {
+  statement: string;
+  condition: string | null;
+  falsificationCondition: string | null;
+  reviewDate: string | null;
+  probability: number;
+  indicators: Array<{ texto: string; efecto: string }>;
+  newEvents: Array<{ eventDate: string; eventType: string | null; actor: string | null; counterpart: string | null; description: string; breaksPattern: boolean }>;
+  newArticles: Array<{ bias: string; sourceName: string; title: string; fetchedAt: string }>;
+  today: string;
+}): string {
+  const indicatorsBlock = input.indicators.length
+    ? input.indicators.map((i, idx) => `- Indicador ${idx + 1} (${i.efecto}): ${i.texto}`).join("\n")
+    : "Sin indicadores definidos.";
+
+  const eventsBlock = input.newEvents.length
+    ? input.newEvents
+        .map(
+          (e) =>
+            `- (${e.eventDate}, ${e.eventType ?? "otro"}) ${e.actor ?? "?"} → ${e.counterpart ?? "—"}: ${e.description}${e.breaksPattern ? " [ROMPE PATRÓN]" : ""}`
+        )
+        .join("\n")
+    : "Ninguno.";
+
+  const articlesBlock = input.newArticles.length
+    ? input.newArticles
+        .map((a) => `- [${a.sourceName} / ${a.bias}] ${a.title} (${a.fetchedAt})`)
+        .join("\n")
+    : "Ninguno.";
+
+  return `PREDICCIÓN ABIERTA:
+ENUNCIADO: ${input.statement}
+CONDICIÓN QUE LA DISPARA: ${input.condition ?? "—"}
+SE FALSARÍA SI: ${input.falsificationCondition ?? "—"}
+FECHA DE REVISIÓN: ${input.reviewDate ?? "—"}
+PROBABILIDAD ACTUAL: ${input.probability}%
+HOY ES ${input.today}.
+
+INDICADORES:
+${indicatorsBlock}
+
+EVIDENCIA NUEVA — EVENTOS:
+${eventsBlock}
+
+EVIDENCIA NUEVA — TITULARES:
+${articlesBlock}
+
+¿Mueve esta evidencia la probabilidad? Responde EXCLUSIVAMENTE con el JSON.`;
 }

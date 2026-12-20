@@ -83,7 +83,11 @@ export const articles = sqliteTable("articles", {
   publishedAt: text("published_at").notNull(),
   fetchedAt: text("fetched_at").notNull(),
   classificationStatus: text("classification_status", {
-    enum: ["pending", "classified", "ignored", "deferred"],
+    /*
+     * "stale" — artículo viejo que ya no merece clasificación (llegó durante
+     * una interrupción larga, p.ej. sin saldo). Se archiva sin gastar tokens.
+     */
+    enum: ["pending", "classified", "ignored", "deferred", "stale"],
   })
     .notNull()
     .default("pending"),
@@ -182,6 +186,22 @@ export const events = sqliteTable("events", {
   description: text("description").notNull(),
   eventDate: text("event_date").notNull(),
   createdAt: text("created_at").notNull(),
+  /*
+   * Capa de eventos (extracción estructurada en el análisis):
+   *   - eventType: vocabulario cerrado (ver EVENT_TYPES en prompts.ts).
+   *   - actor / counterpart: quién actúa y frente a quién.
+   *   - countries: JSON array ISO alpha-2.
+   *   - perspectives: JSON array de bias de las fuentes que lo reportan.
+   *   - breaksPattern: el hecho rompe el patrón histórico del actor.
+   *   - analysisId: análisis que lo extrajo.
+   */
+  eventType: text("event_type"),
+  actor: text("actor"),
+  counterpart: text("counterpart"),
+  countries: text("countries"),
+  perspectives: text("perspectives"),
+  breaksPattern: integer("breaks_pattern", { mode: "boolean" }).notNull().default(false),
+  analysisId: integer("analysis_id"),
 });
 
 /*
@@ -203,6 +223,12 @@ export const analyses = sqliteTable("analyses", {
   cuiBono: text("cui_bono").notNull(),
   saidVsDone: text("said_vs_done").notNull(),
   deviation: text("deviation"),
+  /*
+   * Hipótesis de INTENCIÓN ESTRATÉGICA del actor principal con los hechos
+   * de este análisis (qué busca realmente, qué arquitectura regional
+   * refuerza o erosiona). Texto breve; nullable en análisis históricos.
+   */
+  strategicIntent: text("strategic_intent"),
   prediction: text("prediction"),
   predictionStatement: text("prediction_statement"),
   predictionCondition: text("prediction_condition"),
@@ -343,6 +369,100 @@ export const predictions = sqliteTable("predictions", {
   resolvedAt: text("resolved_at"),
   evidenceArticleIds: text("evidence_article_ids"),
   createdAt: text("created_at").notNull(),
+  /*
+   * PREDICCIONES v2 — seguimiento continuo:
+   *   - probability / probabilityInitial: 0-100 (probabilidad declarada).
+   *   - indicators: JSON [{texto, efecto: "sube"|"baja"}] — indicadores
+   *     observables que mueven la probabilidad.
+   *   - lastCheckedAt: centinela del tracker (hasta qué fecha se cruzó
+   *     evidencia nueva contra los indicadores).
+   *   - resolvedBias: qué perspectiva (bias) anticipó el desenlace.
+   */
+  probability: integer("probability"),
+  probabilityInitial: integer("probability_initial"),
+  indicators: text("indicators"),
+  lastCheckedAt: text("last_checked_at"),
+  resolvedBias: text("resolved_bias"),
+});
+
+/*
+ * prediction_updates — Historial de seguimiento de una predicción.
+ *
+ * Cada fila es una revisión del tracker: probabilidad antes/después,
+ * dirección, motivo y evidencia (ids de artículos y eventos).
+ */
+export const predictionUpdates = sqliteTable("prediction_updates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  predictionId: integer("prediction_id")
+    .notNull()
+    .references(() => predictions.id),
+  updateDate: text("update_date").notNull(),
+  probabilityBefore: integer("probability_before"),
+  probabilityAfter: integer("probability_after").notNull(),
+  direction: text("direction", { enum: ["sube", "baja", "igual"] }).notNull(),
+  rationale: text("rationale").notNull(),
+  evidenceArticleIds: text("evidence_article_ids"),
+  evidenceEventIds: text("evidence_event_ids"),
+  createdAt: text("created_at").notNull(),
+});
+
+/*
+ * daily_briefs — Resumen diario (briefing con hipótesis competidoras, ACH).
+ * Uno por día local; items es un JSON array con el formato fijo:
+ *   { title, threadId, whyNow, hypotheses: [{label, text}], decidedBy,
+ *     predictionIds: number[] }
+ */
+export const dailyBriefs = sqliteTable("daily_briefs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  briefDate: text("brief_date").notNull().unique(),
+  headline: text("headline").notNull(),
+  overview: text("overview").notNull(),
+  items: text("items").notNull(),
+  watchNext: text("watch_next").notNull(),
+  threadIds: text("thread_ids").notNull(),
+  eventIds: text("event_ids").notNull().default("[]"),
+  predictionIds: text("prediction_ids").notNull().default("[]"),
+  createdAt: text("created_at").notNull(),
+  read: integer("read", { mode: "boolean" }).notNull().default(false),
+});
+
+/*
+ * actors — Perfil vivo de actores (estados, organizaciones, empresas).
+ */
+export const actors = sqliteTable("actors", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull().unique(),
+  type: text("type", {
+    enum: ["estado", "supranacional", "no_estatal", "empresa", "otro"],
+  })
+    .notNull()
+    .default("otro"),
+  interests: text("interests"),
+  redLines: text("red_lines"),
+  strategy: text("strategy"),
+  government: text("government"),
+  lastGovernmentChange: text("last_government_change"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/*
+ * architectures — Arquitecturas/órdenes regionales (ej. "Mediterráneo
+ * oriental: Grecia–Chipre–Israel + EE. UU.") y su estado.
+ */
+export const architectures = sqliteTable("architectures", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull().unique(),
+  purpose: text("purpose"),
+  members: text("members"),
+  status: text("status", {
+    enum: ["consolidandose", "estable", "erosionandose"],
+  })
+    .notNull()
+    .default("estable"),
+  statusNote: text("status_note"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
 });
 
 /*

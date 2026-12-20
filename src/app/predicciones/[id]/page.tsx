@@ -32,7 +32,37 @@ type Prediction = {
   resolvedAt: string | null;
   evidenceArticleIds: string | null;
   createdAt: string;
+  probability: number | null;
+  probabilityInitial: number | null;
+  indicators: string | null;
+  lastCheckedAt: string | null;
+  resolvedBias: string | null;
 };
+
+type PredictionUpdate = {
+  id: number;
+  predictionId: number;
+  updateDate: string;
+  probabilityBefore: number | null;
+  probabilityAfter: number;
+  direction: "sube" | "baja" | "igual";
+  rationale: string;
+  evidenceArticleIds: string | null;
+  evidenceEventIds: string | null;
+  createdAt: string;
+};
+
+type Indicator = { texto: string; efecto: "sube" | "baja" };
+
+function parseIndicators(raw: string | null): Indicator[] {
+  if (!raw) return [];
+  try {
+    const p = JSON.parse(raw);
+    return Array.isArray(p) ? p.filter((x) => x && typeof x.texto === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 type Thread = { id: number; title: string };
 type Analysis = { id: number; verdict: string; analysisDate: string };
@@ -92,7 +122,7 @@ const STATUS_META: Record<string, { label: string; color: string; soft: string }
 export default function PredictionDetailPage() {
   const params = useParams();
   const id = params.id as string;
-  const [data, setData] = useState<{ prediction: Prediction; thread: Thread | null; sourceAnalysis: Analysis | null; sourceMeta: Meta | null; evidenceArticles: EvidenceArticle[] } | null>(null);
+  const [data, setData] = useState<{ prediction: Prediction; thread: Thread | null; sourceAnalysis: Analysis | null; sourceMeta: Meta | null; evidenceArticles: EvidenceArticle[]; updates: PredictionUpdate[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [themePref, setThemePref] = useState<ThemeMode>("auto");
   const [systemDark, setSystemDark] = useState(false);
@@ -159,6 +189,11 @@ export default function PredictionDetailPage() {
                           Confianza {p.confidence}
                         </span>
                       )}
+                      {p.probability !== null && p.probability !== undefined && (
+                        <span style={{ display: "inline-block", padding: "2px 8px", border: "1px solid var(--accent)", borderRadius: 2, fontSize: 9.5, letterSpacing: ".12em", fontWeight: 600, color: "var(--accent)" }}>
+                          Probabilidad {p.probability}%
+                        </span>
+                      )}
                     </div>
 
                     {/* Statement como titular */}
@@ -190,6 +225,54 @@ export default function PredictionDetailPage() {
                       )}
                     </div>
 
+                    {/* SEGUIMIENTO (predicciones v2): curva, indicadores, historial */}
+                    {(p.probabilityInitial !== null && p.probabilityInitial !== undefined) || (data.updates && data.updates.length > 0) ? (
+                      <div style={{ marginTop: 36 }}>
+                        <div className="flex items-center gap-[14px] mb-3">
+                          <span className={`${ibmPlexMono.className}`} style={{ fontSize: 11, letterSpacing: ".24em", textTransform: "uppercase", color: "var(--fg-strong)", fontWeight: 600 }}>Seguimiento</span>
+                          <span style={{ flex: 1, height: 1, background: "var(--line)" }}></span>
+                        </div>
+
+                        <ProbabilityCurve prediction={p} updates={data.updates ?? []} />
+
+                        {(() => {
+                          const indicators = parseIndicators(p.indicators);
+                          if (indicators.length === 0) return null;
+                          return (
+                            <div style={{ marginTop: 18 }}>
+                              <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 8 }}>Indicadores</div>
+                              {indicators.map((ind, i) => (
+                                <div key={i} style={{ display: "flex", gap: 10, alignItems: "baseline", marginBottom: 6 }}>
+                                  <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, fontWeight: 600, letterSpacing: ".1em", textTransform: "uppercase", color: ind.efecto === "sube" ? "var(--confirm)" : "var(--falsify)", flex: "0 0 42px" }}>
+                                    {ind.efecto === "sube" ? "▲ sube" : "▼ baja"}
+                                  </span>
+                                  <span style={{ fontSize: 14.5, lineHeight: 1.55, color: "var(--fg)" }}>{ind.texto}</span>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })()}
+
+                        {data.updates && data.updates.length > 0 && (
+                          <div style={{ marginTop: 22 }}>
+                            <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 10 }}>
+                              Historial de seguimiento ({data.updates.length})
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                              {[...data.updates].reverse().map((u) => (
+                                <div key={u.id} style={{ borderLeft: `3px solid ${u.direction === "sube" ? "var(--confirm)" : u.direction === "baja" ? "var(--falsify)" : "var(--line-strong)"}`, padding: "4px 0 4px 14px" }}>
+                                  <div className={`${ibmPlexMono.className}`} style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--muted)" }}>
+                                    {new Date(u.updateDate).toLocaleDateString("es-ES", { year: "numeric", month: "long", day: "numeric" })} · {u.probabilityBefore ?? "?"}% → {u.probabilityAfter}% ({u.direction})
+                                  </div>
+                                  <p style={{ margin: "6px 0 0", fontSize: 14.5, lineHeight: 1.55, color: "var(--fg)" }}>{u.rationale}</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
                     {/* Resolución si está resuelta */}
                     {p.status !== "pending" && (
                       <div style={{ marginTop: 34 }}>
@@ -201,6 +284,9 @@ export default function PredictionDetailPage() {
                           <p style={{ margin: 0, fontSize: 15.5, lineHeight: 1.6, color: "var(--fg)" }}>{p.resolution ?? "Sin resolución registrada."}</p>
                           {p.resolvedAt && (
                             <div className={`${ibmPlexMono.className}`} style={{ marginTop: 10, fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>Resuelta: {p.resolvedAt.slice(0, 10)}</div>
+                          )}
+                          {p.resolvedBias && (
+                            <div className={`${ibmPlexMono.className}`} style={{ marginTop: 6, fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--accent)" }}>Perspectiva que lo anticipó: {p.resolvedBias}</div>
                           )}
                         </div>
 
@@ -272,6 +358,64 @@ function InfoBox({ label, children, accent }: { label: string; children: string;
     <div style={{ padding: "14px 18px", border: "1px solid var(--line)", borderLeft: `3px solid ${accent ?? "var(--accent)"}` }}>
       <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", color: accent ?? "var(--accent)", fontWeight: 600, marginBottom: 6 }}>{label}</div>
       <p style={{ margin: 0, fontSize: 15, lineHeight: 1.55, color: "var(--fg)" }}>{children}</p>
+    </div>
+  );
+}
+
+/*
+ * ProbabilityCurve — curva de probabilidad (0-100%) a lo largo del tiempo:
+ *   punto inicial = probabilityInitial (al crearse)
+ *   puntos siguientes = probabilityAfter de cada prediction_update
+ * SVG ligero, sin librerías.
+ */
+function ProbabilityCurve({ prediction, updates }: { prediction: Prediction; updates: PredictionUpdate[] }) {
+  const points: Array<{ label: string; value: number; dir?: string }> = [];
+  const startVal = prediction.probabilityInitial ?? prediction.probability;
+  if (startVal !== null && startVal !== undefined) {
+    points.push({ label: new Date(prediction.createdAt).toLocaleDateString("es-ES", { day: "numeric", month: "short" }), value: startVal });
+  }
+  for (const u of updates) {
+    points.push({
+      label: new Date(u.updateDate).toLocaleDateString("es-ES", { day: "numeric", month: "short" }),
+      value: u.probabilityAfter,
+      dir: u.direction,
+    });
+  }
+  if (points.length === 0) return null;
+
+  const W = 560;
+  const H = 150;
+  const padX = 28;
+  const padY = 18;
+  const innerW = W - padX * 2;
+  const innerH = H - padY * 2;
+  const n = points.length;
+  const xAt = (i: number) => (n === 1 ? W / 2 : padX + (i * innerW) / (n - 1));
+  const yAt = (v: number) => padY + innerH * (1 - v / 100);
+  const poly = points.map((p, i) => `${xAt(i)},${yAt(p.value)}`).join(" ");
+
+  return (
+    <div style={{ border: "1px solid var(--line)", padding: "14px 16px 10px" }}>
+      <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 6 }}>
+        Evolución de la probabilidad
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label="Curva de probabilidad">
+        {[0, 25, 50, 75, 100].map((g) => (
+          <g key={g}>
+            <line x1={padX} x2={W - padX} y1={yAt(g)} y2={yAt(g)} stroke="var(--line)" strokeWidth={1} />
+            <text x={4} y={yAt(g) + 3} fontSize={8} fill="var(--faint)" fontFamily="monospace">{g}</text>
+          </g>
+        ))}
+        <line x1={padX} x2={W - padX} y1={yAt(50)} y2={yAt(50)} stroke="var(--line-strong)" strokeDasharray="3 3" strokeWidth={1} />
+        {n > 1 && <polyline points={poly} fill="none" stroke="var(--accent)" strokeWidth={2} />}
+        {points.map((p, i) => (
+          <g key={i}>
+            <circle cx={xAt(i)} cy={yAt(p.value)} r={4} fill="var(--accent)" />
+            <text x={xAt(i)} y={yAt(p.value) - 9} fontSize={9} textAnchor="middle" fill="var(--fg-strong)" fontFamily="monospace">{p.value}%</text>
+            <text x={xAt(i)} y={H - 3} fontSize={8} textAnchor="middle" fill="var(--faint)" fontFamily="monospace">{p.label}</text>
+          </g>
+        ))}
+      </svg>
     </div>
   );
 }

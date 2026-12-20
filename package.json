@@ -18,6 +18,8 @@
     "script:clean-images": "tsx src/scripts/clean-images.ts",
     "script:backfill-entities": "tsx src/scripts/backfill-entities.ts",
     "script:prune-threads": "tsx src/scripts/prune-threads.ts",
+    "script:mark-stale": "tsx src/scripts/mark-stale.ts",
+    "script:brief": "tsx src/scripts/generate-brief.ts",
     "script:backfill-predictions": "tsx src/scripts/backfill-predictions.ts"
   },
   "dependencies": {

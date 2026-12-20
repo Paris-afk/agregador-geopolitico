@@ -820,3 +820,86 @@ lecturas semanales oscilan sin razón, sospechar del prompt antes que del mundo.
 - **Español** en prompts, logs y análisis.
 - Las respuestas del modelo se validan **siempre**: JSON parseable, claves
   obligatorias presentes, idioma correcto, fechas futuras.
+
+---
+
+## 15. Capas v2 (diciembre 2026): brief diario, eventos, predicciones vivas, actores/arquitecturas
+
+Cuatro capas nuevas sobre el modelo anterior, todas aditivas (tablas/columnas
+nuevas; no se rompió nada de lo existente).
+
+### 15.1 Resumen diario (ACH) — `src/lib/brief.ts`, `/hoy`, `/api/brief`
+
+- Tabla **`daily_briefs`** (una fila por día local, `brief_date` UNIQUE):
+  `headline`, `overview`, `items` (JSON), `watchNext`, `threadIds`, `eventIds`,
+  `predictionIds`, `read`.
+- Formato fijo de cada item (Análisis de Hipótesis Competidoras):
+  `{ title, threadId, eventIds, predictionIds, whyNow,
+     hypotheses: [{ label: "H1"|"H2"|..., text }], decidedBy }`.
+- **Fase 3d** del job diario (después de 3c). Insumos: análisis de hoy, eventos
+  de hoy, predicciones abiertas, actualizaciones de hoy, brief de ayer (delta),
+  actores y arquitecturas. Sin análisis hoy → se omite sin llamar al modelo.
+- Una llamada a MODEL_SMART con thinking (`DAILY_BRIEF_PROMPT`), validación de
+  JSON/claves/idioma, un reintento reforzado. Si falla, la respuesta cruda va
+  a `logs/failed-brief-*.json`.
+- UI: `/hoy` (pestaña **Hoy** en la Nav) con selector de fechas; API GET/POST
+  `/api/brief` (`?date=YYYY-MM-DD`). Script manual: `npm run script:brief -- [YYYY-MM-DD] [--force]`.
+
+### 15.2 Capa de eventos — tabla `events` (antes vacía)
+
+- Columnas nuevas: `event_type` (vocabulario cerrado `EVENT_TYPES` en
+  prompts.ts: visita, acuerdo, sancion, cambio_gobierno, nombramiento,
+  declaracion, despliegue_militar, eleccion, ataque, otro), `actor`,
+  `counterpart`, `countries` (JSON), `perspectives` (JSON de bias que lo
+  reportan), `breaks_pattern`, `analysis_id`.
+- Se extraen **en el mismo JSON del análisis** (`analyzeThread`, campo
+  `events`, 0-3 hechos discretos; sin llamadas extra). Fechas futuras se
+  normalizan a hoy. Persistencia best-effort en `applyEntityUpdates()`.
+
+### 15.3 Predicciones v2 — seguimiento continuo
+
+- `analyses.strategic_intent`: hipótesis de intención estratégica del actor.
+- `predictions` + columnas: `probability` y `probability_initial` (0-100),
+  `indicators` (JSON `[{ texto, efecto: "sube"|"baja" }]`), `last_checked_at`
+  (centinela), `resolved_bias` (qué perspectiva anticipó el desenlace).
+- **Preguntas clave**: máximo 3 predicciones `pending` por teatro. El analista
+  recibe las abiertas y no crea nuevas si ya hay 3 (`analyze.ts`).
+- Tabla **`prediction_updates`**: `prediction_id`, `update_date`,
+  `probability_before`, `probability_after`, `direction` (sube/baja/igual),
+  `rationale`, `evidence_article_ids`, `evidence_event_ids`.
+- **Fase 3c** del job diario (`src/lib/prediction-tracker.ts`): para abiertas
+  con probabilidad, busca eventos/artículos nuevos desde `last_checked_at`;
+  sin novedad → salta; **prefiltro en código** de países (código y nombre) y
+  actores comunes → si no hay coincidencia, salta sin gastar tokens; con
+  coincidencia llama a MODEL_FAST (`PREDICTION_TRACKER_PROMPT`, tope ±35 por
+  revisión) y guarda update. Tope 15 por corrida (máx 40).
+- Al resolver (`evaluateDuePredictions`): el evaluador devuelve también
+  `resolvedBias` (bias que anticipó el resultado).
+- Track record (`getTrackRecord`): **Brier score** = media de (p/100 −
+  resultado)² sobre resueltas con `probability_initial`, y **calibración** por
+  tramos 0-20/20-40/40-60/60-80/80-100 (N, prob. media, tasa observada).
+  Calculado en código. UI: `/predicciones` (chip de probabilidad, calibración)
+  y `/predicciones/[id]` (curva SVG de probabilidad, indicadores, historial).
+
+### 15.4 Actores y arquitecturas — tablas `actors` y `architectures`
+
+- `actors`: `name` UNIQUE, `type` (estado/supranacional/no_estatal/empresa/
+  otro), `interests`, `red_lines`, `strategy`, `government`,
+  `last_government_change`, `updated_at`.
+- `architectures`: `name` UNIQUE, `purpose`, `members` (JSON), `status`
+  (consolidandose/estable/erosionandose), `status_note` (efecto + nota),
+  `updated_at`.
+- El analista recibe los perfiles conocidos (30 más recientes) y devuelve
+  `actorUpdates` y `architectureUpdates` en el mismo JSON del análisis; un
+  evento `cambio_gobierno` obliga a actualizar ese actor. Upsert por nombre.
+  El brief diario los consume como contexto.
+
+### 15.5 Estado `stale` y robustez de clasificación
+
+- Nuevo `classification_status = "stale"`: artículos pendientes con más de
+  `CLASSIFY_MAX_AGE_DAYS` (7) días no se clasifican. `classify.ts` filtra por
+  `fetchedAt >= corte`; script `npm run script:mark-stale` (dry-run; aplicar
+  con `STALE_APPLY=1`) archiva los rancios.
+- `buildClassifierPrompt` trunca contenido a 1.200 caracteres por artículo y
+  300 por descripción de hilo: un artículo gigante tumbaba el lote con
+  `400 maximum context length`.

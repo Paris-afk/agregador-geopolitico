@@ -1,11 +1,23 @@
 import { db } from "./db/index";
 import { articles, sources, threads, articleThreads } from "./db/schema";
-import { eq, sql, or, inArray } from "drizzle-orm";
+import { eq, sql, or, inArray, and, gte } from "drizzle-orm";
 import { classifyArticles } from "./deepseek";
 import type { ClassifyOutput } from "./deepseek";
 
 const BATCH_SIZE = 30;
 const PAUSE_MS = 500;
+
+/*
+ * STALE: solo se clasifican artículos capturados en los últimos N días
+ * (por defecto 7; configurable con CLASSIFY_MAX_AGE_DAYS). Los más viejos
+ * son noticia rancia: clasificarlos gastaría tokens sin valor analítico.
+ * El script `npm run script:mark-stale` los archiva con estado "stale"
+ * (dry-run por defecto; aplicar con STALE_APPLY=1).
+ */
+const STALE_AFTER_DAYS = Number(process.env.CLASSIFY_MAX_AGE_DAYS) > 0 ? Number(process.env.CLASSIFY_MAX_AGE_DAYS) : 7;
+export function staleCutoffISO(now: Date = new Date()): string {
+  return new Date(now.getTime() - STALE_AFTER_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
 
 /*
  * classifyUnassignedArticles — Orquesta la clasificación de TODOS los
@@ -50,11 +62,17 @@ export async function classifyUnassignedArticles(opts?: {
     ? (["pending", "deferred"] as const)
     : (["pending"] as const);
 
+  const staleCutoff = staleCutoffISO();
+  const freshFilter = and(
+    inArray(articles.classificationStatus, targetStatuses),
+    gte(articles.fetchedAt, staleCutoff)
+  );
+
   const pendingCount = (
     db
       .select({ count: sql<number>`COUNT(*)` })
       .from(articles)
-      .where(inArray(articles.classificationStatus, targetStatuses))
+      .where(freshFilter)
       .get()
   )?.count ?? 0;
 
@@ -63,7 +81,7 @@ export async function classifyUnassignedArticles(opts?: {
 
   const mode = createNewThreads ? "COMPLETO (crea hilos nuevos)" : "DIARIO (solo hilos existentes)";
   console.log(
-    `\n📰 CLASIFICACIÓN INICIADA [${mode}] — ${pendingCount} artículos (${targetStatuses.join(" + ")}) (~${estimatedBatches} lotes, máx ${MAX_ITERATIONS} iteraciones)\n`
+    `\n📰 CLASIFICACIÓN INICIADA [${mode}] — ${pendingCount} artículos (${targetStatuses.join(" + ")}; solo últimos ${STALE_AFTER_DAYS} días desde ${staleCutoff}) (~${estimatedBatches} lotes, máx ${MAX_ITERATIONS} iteraciones)\n`
   );
 
   let cumulativeProcessed = 0;
@@ -101,7 +119,7 @@ export async function classifyUnassignedArticles(opts?: {
       })
       .from(articles)
       .innerJoin(sources, eq(articles.sourceId, sources.id))
-      .where(inArray(articles.classificationStatus, targetStatuses))
+      .where(freshFilter)
       .limit(BATCH_SIZE)
       .all();
 

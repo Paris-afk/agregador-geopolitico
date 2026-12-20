@@ -27,6 +27,8 @@ const EVALUATE_LIMIT = 20;
  * registerPrediction — Inserta una predicción en la tabla predictions.
  * Si reviewDate es null o inválida, se registra como "unverifiable".
  */
+export type PredictionIndicatorInput = { texto: string; efecto: "sube" | "baja" };
+
 export function registerPrediction(input: {
   sourceType: "thread" | "meta";
   sourceId: number;
@@ -38,12 +40,21 @@ export function registerPrediction(input: {
   createdAt: string;
   confidence?: "alta" | "media" | "baja" | null;
   rebuttal?: string | null;
+  probability?: number | null;
+  indicators?: PredictionIndicatorInput[] | null;
 }): void {
   const today = new Date();
   const reviewDate = input.reviewDate ?? null;
   // La fecha debe ser futura, 30-180 días, y nunca anterior a una fecha
   // límite mencionada en el statement.
   const valid = isValidReviewDateForStatement(reviewDate ?? undefined, today, input.statement);
+
+  const rawProb = input.probability;
+  const probability =
+    typeof rawProb === "number" && Number.isFinite(rawProb)
+      ? Math.min(100, Math.max(0, Math.round(rawProb)))
+      : null;
+  const indicators = (input.indicators ?? []).filter((i) => i && i.texto && (i.efecto === "sube" || i.efecto === "baja"));
 
   db.insert(predictions)
     .values({
@@ -58,6 +69,9 @@ export function registerPrediction(input: {
       confidence: input.confidence ?? null,
       rebuttal: input.rebuttal ?? null,
       createdAt: input.createdAt,
+      probability,
+      probabilityInitial: probability,
+      indicators: indicators.length ? JSON.stringify(indicators) : null,
     })
     .run();
 }
@@ -76,6 +90,8 @@ export function registerPredictionFromAnalysis(input: {
   createdAt: string;
   confidence?: "alta" | "media" | "baja" | null;
   rebuttal?: string | null;
+  probability?: number | null;
+  indicators?: PredictionIndicatorInput[] | null;
 }): void {
   if (!input.statement) return;
   registerPrediction({
@@ -89,6 +105,8 @@ export function registerPredictionFromAnalysis(input: {
     createdAt: input.createdAt,
     confidence: input.confidence ?? null,
     rebuttal: input.rebuttal ?? null,
+    probability: input.probability ?? null,
+    indicators: input.indicators ?? null,
   });
 }
 
@@ -105,6 +123,8 @@ export function registerPredictionFromMeta(input: {
   createdAt: string;
   confidence?: "alta" | "media" | "baja" | null;
   rebuttal?: string | null;
+  probability?: number | null;
+  indicators?: PredictionIndicatorInput[] | null;
 }): void {
   if (!input.statement) return;
   registerPrediction({
@@ -118,6 +138,8 @@ export function registerPredictionFromMeta(input: {
     createdAt: input.createdAt,
     confidence: input.confidence ?? null,
     rebuttal: input.rebuttal ?? null,
+    probability: input.probability ?? null,
+    indicators: input.indicators ?? null,
   });
 }
 
@@ -126,7 +148,7 @@ export function registerPredictionFromMeta(input: {
  * un thread dado (evidencia para evaluar una predicción de teatro).
  * Devuelve el texto y los ids de los artículos usados.
  */
-function getEvidenceForThread(threadId: number, after: string, limit = 30): { text: string; articleIds: number[] } {
+function getEvidenceForThread(threadId: number, after: string, limit = 30): { text: string; articleIds: number[]; biases: string[] } {
   const arts = db
     .select({
       id: articles.id,
@@ -134,6 +156,7 @@ function getEvidenceForThread(threadId: number, after: string, limit = 30): { te
       fetchedAt: articles.fetchedAt,
       fullText: articles.fullText,
       sourceName: sources.name,
+      bias: sources.bias,
     })
     .from(articleThreads)
     .innerJoin(articles, eq(articleThreads.articleId, articles.id))
@@ -151,7 +174,7 @@ function getEvidenceForThread(threadId: number, after: string, limit = 30): { te
     .limit(10)
     .all();
 
-  const articleLines = arts.map((a) => `- [${a.sourceName}] ${a.title} (${a.fetchedAt})${a.fullText ? " [TEXTO COMPLETO]" : ""}`);
+  const articleLines = arts.map((a) => `- [${a.sourceName} / bias:${a.bias}] ${a.title} (${a.fetchedAt})${a.fullText ? " [TEXTO COMPLETO]" : ""}`);
   const analysisLines = anal.map((a) => `- Veredicto de análisis (${a.analysisDate}): ${a.verdict}`);
 
   const text = `ARTÍCULOS POSTERIORES:
@@ -160,22 +183,25 @@ ${articleLines.length ? articleLines.join("\n") : "Ninguno."}
 ANÁLISIS POSTERIORES:
 ${analysisLines.length ? analysisLines.join("\n") : "Ninguno."}`;
 
-  return { text, articleIds: arts.map((a) => a.id) };
+  const biases = Array.from(new Set(arts.map((a) => a.bias))).filter(Boolean);
+  return { text, articleIds: arts.map((a) => a.id), biases };
 }
 
 /*
  * getEvidenceForMeta — Evidencia de los threads de un meta-análisis, limitado
  * a los más relevantes.
  */
-function getEvidenceForMeta(threadIds: number[], after: string, limit = 20): { text: string; articleIds: number[] } {
+function getEvidenceForMeta(threadIds: number[], after: string, limit = 20): { text: string; articleIds: number[]; biases: string[] } {
   const blocks: string[] = [];
   const allIds: number[] = [];
+  const allBiases = new Set<string>();
   for (const tid of threadIds.slice(0, 10)) {
     const block = getEvidenceForThread(tid, after, 5);
     blocks.push(`=== Thread ${tid} ===\n${block.text}`);
     allIds.push(...block.articleIds);
+    for (const b of block.biases) allBiases.add(b);
   }
-  return { text: blocks.join("\n\n"), articleIds: allIds };
+  return { text: blocks.join("\n\n"), articleIds: allIds, biases: [...allBiases] };
 }
 
 /*
@@ -260,6 +286,7 @@ export async function evaluateDuePredictions(opts?: { limit?: number }): Promise
         createdAt: p.createdAt,
         today: todayStr,
         evidence,
+        availableBiases: evidenceResult.biases,
       });
 
       const completion = await client.chat.completions.create({
@@ -277,8 +304,12 @@ export async function evaluateDuePredictions(opts?: { limit?: number }): Promise
 
       const raw = completion.choices[0]?.message?.content;
       if (!raw) throw new Error("Respuesta vacía");
-      const obj = JSON.parse(raw) as { status?: string; resolution?: string };
+      const obj = JSON.parse(raw) as { status?: string; resolution?: string; resolvedBias?: string };
       const status = obj.status === "confirmed" ? "confirmed" : obj.status === "falsified" ? "falsified" : "unverifiable";
+      // Qué perspectiva (bias) anticipó el desenlace: solo se acepta un bias
+      // presente en la evidencia o "ninguna".
+      const rb = typeof obj.resolvedBias === "string" ? obj.resolvedBias.trim().toLowerCase() : "";
+      const resolvedBias = rb && evidenceResult.biases.includes(rb) ? rb : null;
 
       db.update(predictions)
         .set({
@@ -286,6 +317,7 @@ export async function evaluateDuePredictions(opts?: { limit?: number }): Promise
           resolution: obj.resolution ?? "",
           resolvedAt: today.toISOString(),
           evidenceArticleIds: JSON.stringify(evidenceResult.articleIds),
+          resolvedBias,
         })
         .where(eq(predictions.id, p.id))
         .run();
@@ -309,6 +341,13 @@ export async function evaluateDuePredictions(opts?: { limit?: number }): Promise
 /*
  * getTrackRecord — Estadísticas del track record del analista.
  */
+export type CalibrationBucket = {
+  range: string;
+  count: number;
+  avgPredicted: number | null;
+  observedRate: number | null;
+};
+
 export function getTrackRecord(): {
   total: number;
   pending: number;
@@ -317,6 +356,9 @@ export function getTrackRecord(): {
   unverifiable: number;
   bySourceType: Record<string, { total: number; confirmed: number; falsified: number; unverifiable: number }>;
   byThread: Array<{ threadId: number | null; title: string; total: number; confirmed: number; falsified: number }>;
+  brier: { score: number | null; sample: number };
+  calibration: CalibrationBucket[];
+  resolvedBiasCounts: Record<string, number>;
 } {
   const all = db.select().from(predictions).all();
 
@@ -348,5 +390,59 @@ export function getTrackRecord(): {
     t.title = t.threadId ? (titleMap.get(t.threadId) ?? "") : "";
   }
 
-  return { total: all.length, pending, confirmed, falsified, unverifiable, bySourceType, byThread };
+  /*
+   * Brier score y calibración (calculados en código, sin LLM):
+   *   Brier = media de (p/100 - resultado)^2, donde resultado = 1 si
+   *   confirmada, 0 si falsada. Solo puntúan las predicciones con
+   *   probabilityInitial (v2); las legacy quedan fuera de la muestra.
+   */
+  const scored = all.filter(
+    (p) =>
+      (p.status === "confirmed" || p.status === "falsified") &&
+      typeof p.probabilityInitial === "number"
+  );
+  const brierSum = scored.reduce((acc, p) => {
+    const pForecast = (p.probabilityInitial as number) / 100;
+    const outcome = p.status === "confirmed" ? 1 : 0;
+    return acc + (pForecast - outcome) ** 2;
+  }, 0);
+
+  const bucketDefs = [
+    { lo: 0, hi: 20, range: "0–20%" },
+    { lo: 20, hi: 40, range: "20–40%" },
+    { lo: 40, hi: 60, range: "40–60%" },
+    { lo: 60, hi: 80, range: "60–80%" },
+    { lo: 80, hi: 100, range: "80–100%" },
+  ];
+  const calibration: CalibrationBucket[] = bucketDefs.map(({ lo, hi, range }) => {
+    const inBucket = scored.filter((p) => {
+      const v = p.probabilityInitial as number;
+      return v >= lo && (hi === 100 ? v <= hi : v < hi);
+    });
+    const avgPredicted = inBucket.length
+      ? inBucket.reduce((a, p) => a + (p.probabilityInitial as number), 0) / inBucket.length
+      : null;
+    const observedRate = inBucket.length
+      ? inBucket.filter((p) => p.status === "confirmed").length / inBucket.length
+      : null;
+    return { range, count: inBucket.length, avgPredicted, observedRate };
+  });
+
+  const resolvedBiasCounts: Record<string, number> = {};
+  for (const p of all) {
+    if (p.resolvedBias) resolvedBiasCounts[p.resolvedBias] = (resolvedBiasCounts[p.resolvedBias] ?? 0) + 1;
+  }
+
+  return {
+    total: all.length,
+    pending,
+    confirmed,
+    falsified,
+    unverifiable,
+    bySourceType,
+    byThread,
+    brier: { score: scored.length ? brierSum / scored.length : null, sample: scored.length },
+    calibration,
+    resolvedBiasCounts,
+  };
 }

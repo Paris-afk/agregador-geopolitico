@@ -209,6 +209,8 @@ export async function runMetaAnalysis(): Promise<{
         createdAt: now,
         confidence,
         rebuttal,
+        probability: result.predictionProbability,
+        indicators: result.predictionIndicators,
       });
     }
   } catch (err) {

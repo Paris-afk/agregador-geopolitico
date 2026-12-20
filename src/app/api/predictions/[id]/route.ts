@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db/index";
-import { predictions, articles, sources, threads, analyses, metaAnalyses } from "@/lib/db/schema";
-import { eq, inArray, sql } from "drizzle-orm";
+import { predictions, articles, sources, threads, analyses, metaAnalyses, predictionUpdates } from "@/lib/db/schema";
+import { eq, inArray, sql, asc } from "drizzle-orm";
 
 /*
  * GET /api/predictions/[id]
@@ -59,11 +59,20 @@ export async function GET(
     }
   }
 
+  // Seguimiento (predicciones v2): historial de actualizaciones de probabilidad
+  const updates = db
+    .select()
+    .from(predictionUpdates)
+    .where(eq(predictionUpdates.predictionId, p.id))
+    .orderBy(asc(predictionUpdates.updateDate))
+    .all();
+
   return NextResponse.json({
     prediction: p,
     thread,
     sourceAnalysis,
     sourceMeta,
     evidenceArticles,
+    updates,
   });
 }

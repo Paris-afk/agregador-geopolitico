@@ -1,21 +1,16 @@
 import { db } from "./db/index";
-import { threads, articles, sources, articleThreads, analyses } from "./db/schema";
+import { threads, articles, sources, articleThreads, analyses, events, actors, architectures, predictions } from "./db/schema";
 import { eq, desc, sql, and, isNull } from "drizzle-orm";
 import { analyzeThread } from "./deepseek";
 import type { AnalysisOutput } from "./deepseek";
 import { getThreadPerspectiveCoverage, getConnectedThreads } from "./threads";
 import { extractTextsForArticles, getFullTextForArticles } from "./extract";
+import { hasForeignLanguage } from "./lang";
 
 /*
  * hasForeignLanguageContamination — Detecta si una respuesta del analista
  * se contaminó con el idioma de las fuentes (chino, japonés, coreano,
  * cirílico) en proporción significativa.
- *
- * El modelo a veces responde en el idioma del contenido cuando hay mucho
- * texto en chino/ruso en el contexto. Comprobamos si los campos de texto
- * contienen rangos Unicode CJK (U+4E00–U+9FFF, U+3400–U+4DBF) o cirílico
- * (U+0400–U+04FF) en proporción > ~8% de los caracteres — si lo supera,
- * la respuesta no es español y debe descartarse/reintentarse.
  */
 function hasForeignLanguageContamination(analysis: AnalysisOutput): boolean {
   const textFields = [
@@ -26,27 +21,140 @@ function hasForeignLanguageContamination(analysis: AnalysisOutput): boolean {
     analysis.prediction ?? "",
     analysis.verdict,
     analysis.newState,
+    analysis.strategicIntent ?? "",
+    ...(analysis.events ?? []).map((e) => e.description),
+    ...(analysis.actorUpdates ?? []).map((a) => `${a.interests ?? ""} ${a.strategy ?? ""}`),
+    ...(analysis.architectureUpdates ?? []).map((a) => `${a.purpose ?? ""} ${a.note ?? ""}`),
   ];
+  return hasForeignLanguage(textFields.join(" "));
+}
 
-  const allText = textFields.join(" ");
-  if (allText.length < 50) return false;
+/*
+ * applyEntityUpdates — Persiste la capa de eventos, actores y arquitecturas
+ * extraída por el analista (best-effort: nunca tumba el análisis).
+ *
+ *   - events: filas discretas del día (con perspectives = biases de los
+ *     artículos enviados al analista).
+ *   - actors: upsert por name (solo sobrescribe campos no vacíos).
+ *   - architectures: upsert por name (status + nota).
+ */
+type ActorType = "estado" | "supranacional" | "no_estatal" | "empresa" | "otro";
+function asActorType(t: string | null | undefined): ActorType {
+  return t === "estado" || t === "supranacional" || t === "no_estatal" || t === "empresa" ? t : "otro";
+}
 
-  let foreign = 0;
-  for (const ch of allText) {
-    const code = ch.codePointAt(0);
-    if (code === undefined) continue;
-    // CJK unificado (chino/japonés/coreano)
-    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)) {
-      foreign++;
-      continue;
+function applyEntityUpdates(
+  analysis: AnalysisOutput,
+  threadId: number,
+  analysisId: number,
+  biasesPresent: string[],
+  now: string
+): { eventsInserted: number; actorsUpserted: number; architecturesUpserted: number } {
+  let eventsInserted = 0;
+  let actorsUpserted = 0;
+  let architecturesUpserted = 0;
+
+  try {
+    for (const ev of analysis.events ?? []) {
+      db.insert(events)
+        .values({
+          threadId,
+          analysisId,
+          eventDate: ev.eventDate,
+          createdAt: now,
+          description: ev.description,
+          eventType: ev.eventType,
+          actor: ev.actor,
+          counterpart: ev.counterpart,
+          countries: JSON.stringify(analysis.countries ?? []),
+          perspectives: JSON.stringify(biasesPresent),
+          breaksPattern: ev.breaksPattern,
+        })
+        .run();
+      eventsInserted++;
     }
-    // Cirílico (ruso, búlgaro, etc.)
-    if (code >= 0x0400 && code <= 0x04ff) {
-      foreign++;
-    }
+  } catch (err) {
+    console.error(`   ⚠️ No se pudieron guardar eventos: ${err instanceof Error ? err.message : err}`);
   }
 
-  return foreign / allText.length > 0.08;
+  try {
+    for (const au of analysis.actorUpdates ?? []) {
+      const existing = db.select().from(actors).where(eq(actors.name, au.name)).get();
+      if (existing) {
+        db.update(actors)
+          .set({
+            type: asActorType(au.type || existing.type),
+            interests: au.interests ?? existing.interests,
+            redLines: au.redLines ?? existing.redLines,
+            strategy: au.strategy ?? existing.strategy,
+            government: au.government ?? existing.government,
+            lastGovernmentChange: au.governmentChange ?? existing.lastGovernmentChange,
+            updatedAt: now,
+          })
+          .where(eq(actors.id, existing.id))
+          .run();
+      } else {
+        db.insert(actors)
+          .values({
+            name: au.name,
+            type: asActorType(au.type),
+            interests: au.interests,
+            redLines: au.redLines,
+            strategy: au.strategy,
+            government: au.government,
+            lastGovernmentChange: au.governmentChange,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+      }
+      actorsUpserted++;
+    }
+  } catch (err) {
+    console.error(`   ⚠️ No se pudieron guardar actores: ${err instanceof Error ? err.message : err}`);
+  }
+
+  try {
+    for (const arch of analysis.architectureUpdates ?? []) {
+      const existing = db.select().from(architectures).where(eq(architectures.name, arch.name)).get();
+      const membersJson = arch.members.length ? JSON.stringify(arch.members) : null;
+      // La nota guarda la lectura de hoy: efecto + explicación.
+      const noteParts = [
+        arch.effect ? `[${arch.effect}]` : "",
+        arch.note ?? "",
+      ].filter(Boolean);
+      const statusNote = noteParts.length ? noteParts.join(" ").slice(0, 800) : null;
+      if (existing) {
+        db.update(architectures)
+          .set({
+            purpose: arch.purpose ?? existing.purpose,
+            members: membersJson ?? existing.members,
+            status: arch.status,
+            statusNote: statusNote ?? existing.statusNote,
+            updatedAt: now,
+          })
+          .where(eq(architectures.id, existing.id))
+          .run();
+      } else {
+        db.insert(architectures)
+          .values({
+            name: arch.name,
+            purpose: arch.purpose,
+            members: membersJson,
+            status: arch.status,
+            statusNote,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+      }
+      architecturesUpserted++;
+    }
+  } catch (err) {
+    console.error(`   ⚠️ No se pudieron guardar arquitecturas: ${err instanceof Error ? err.message : err}`);
+  }
+
+  return { eventsInserted, actorsUpserted, architecturesUpserted };
 }
 
 /*
@@ -220,6 +328,46 @@ export async function analyzeAllThreads(opts?: {
   let redTeamSkipByInertia = 0;
 
   /*
+   * CAPA DE ENTIDADES — contexto de actores y arquitecturas conocidos
+   * (los 30 más recientes de cada uno). El analista debe ACTUALIZAR
+   * perfiles existentes en vez de crear duplicados; se le pasan en cada
+   * llamada. Lista fija cargada una vez por corrida.
+   */
+  const knownActors = db
+    .select({
+      name: actors.name,
+      type: actors.type,
+      interests: actors.interests,
+      redLines: actors.redLines,
+      strategy: actors.strategy,
+      government: actors.government,
+      lastGovernmentChange: actors.lastGovernmentChange,
+    })
+    .from(actors)
+    .orderBy(desc(actors.updatedAt))
+    .limit(30)
+    .all();
+
+  const knownArchitectures = db
+    .select({
+      name: architectures.name,
+      purpose: architectures.purpose,
+      members: architectures.members,
+      status: architectures.status,
+      statusNote: architectures.statusNote,
+    })
+    .from(architectures)
+    .orderBy(desc(architectures.updatedAt))
+    .limit(30)
+    .all();
+
+  console.log(
+    knownActors.length || knownArchitectures.length
+      ? `   Contexto de entidades: ${knownActors.length} actores, ${knownArchitectures.length} arquitecturas\n`
+      : ""
+  );
+
+  /*
    * for simple sobre lista fija. No hay while, no hay re-consulta a BD.
    * Cada iteración es independiente: si falla, continuamos con la siguiente.
    */
@@ -359,6 +507,30 @@ export async function analyzeAllThreads(opts?: {
       }
 
       /*
+       * PREGUNTAS CLAVE ABIERTAS del teatro (predicciones vigentes): se
+       * pasan al analista para que no duplique una ya existente. Además,
+       * si ya hay 3 abiertas, no se registra una nueva al terminar.
+       */
+      const openQuestions = db
+        .select({
+          id: predictions.id,
+          statement: predictions.statement,
+          probability: predictions.probability,
+          reviewDate: predictions.reviewDate,
+        })
+        .from(predictions)
+        .where(and(eq(predictions.threadId, thread.id), eq(predictions.status, "pending")))
+        .limit(5)
+        .all();
+      const openQuestionCount = openQuestions.length;
+
+      const promptContext = {
+        knownActors,
+        knownArchitectures,
+        openQuestions,
+      };
+
+      /*
        * Llamar al analista (Pro + thinking, MODEL_SMART) con DEGRADACIÓN.
        *
        * Escalera de reintentos (máximo 2 llamadas extra):
@@ -387,6 +559,7 @@ export async function analyzeAllThreads(opts?: {
           threadState: thread.state ?? null,
           articles: analystArticles,
           connectedThreads,
+          ...promptContext,
         });
 
         if (hasForeignLanguageContamination(analysis)) {
@@ -397,6 +570,7 @@ export async function analyzeAllThreads(opts?: {
               threadState: thread.state ?? null,
               articles: degradedArticles,
               connectedThreads,
+              ...promptContext,
             },
             { retry: true }
           );
@@ -415,6 +589,7 @@ export async function analyzeAllThreads(opts?: {
             threadState: thread.state ?? null,
             articles: degradedArticles,
             connectedThreads,
+            ...promptContext,
           });
           if (analysis && hasForeignLanguageContamination(analysis)) {
             console.log(`❌ ${label} Degradado en idioma incorrecto. Descartando.`);
@@ -444,6 +619,7 @@ export async function analyzeAllThreads(opts?: {
           cuiBono: analysis.cuiBono,
           saidVsDone: analysis.saidVsDone,
           deviation: analysis.deviation,
+          strategicIntent: analysis.strategicIntent ?? null,
           prediction: analysis.prediction,
           predictionStatement: analysis.predictionStatement ?? null,
           predictionCondition: analysis.predictionCondition ?? null,
@@ -455,6 +631,23 @@ export async function analyzeAllThreads(opts?: {
         })
         .returning({ id: analyses.id })
         .get();
+
+      /*
+       * Capa de eventos, actores y arquitecturas (best-effort). Se persiste
+       * ANTES del contra-debate para que el brief diario tenga los hechos.
+       */
+      const entityStats = applyEntityUpdates(
+        analysis,
+        thread.id,
+        insertedAnalysis.id,
+        Array.from(new Set(threadArticles.map((a) => a.bias))),
+        now
+      );
+      if (entityStats.eventsInserted || entityStats.actorsUpserted || entityStats.architecturesUpserted) {
+        console.log(
+          `      🗂 Entidades: ${entityStats.eventsInserted} eventos, ${entityStats.actorsUpserted} actores, ${entityStats.architecturesUpserted} arquitecturas`
+        );
+      }
 
       /*
        * CONTRA-DEBATE ANTES DE PREDECIR (PASO 2 y 3):
@@ -475,7 +668,11 @@ export async function analyzeAllThreads(opts?: {
         rebuttal: string;
       } | null = null;
 
-      if (insertedAnalysis && analysis.predictionStatement) {
+      if (insertedAnalysis && analysis.predictionStatement && openQuestionCount >= 3) {
+        console.log(
+          `      ⏸ El teatro ya tiene ${openQuestionCount} preguntas clave abiertas — no se registra una nueva predicción (máx. 3).`
+        );
+      } else if (insertedAnalysis && analysis.predictionStatement) {
         try {
           const { verifyPredictionFacts, getContextThreadIds } = await import("./verify");
           const { runRedTeam } = await import("./redteam");
@@ -602,6 +799,8 @@ export async function analyzeAllThreads(opts?: {
           createdAt: now,
           confidence: predictionToRegister.confidence,
           rebuttal: predictionToRegister.rebuttal || null,
+          probability: analysis.predictionProbability ?? null,
+          indicators: analysis.predictionIndicators ?? null,
         });
       }
 

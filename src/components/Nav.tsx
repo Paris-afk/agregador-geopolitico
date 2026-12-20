@@ -19,6 +19,7 @@ const ibmPlexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500", "
 type ThemeMode = "auto" | "light" | "dark";
 
 const LINKS = [
+  { href: "/hoy", label: "Hoy" },
   { href: "/dashboard", label: "Briefing" },
   { href: "/tablero", label: "Tablero" },
   { href: "/predicciones", label: "Predicciones" },
@@ -34,15 +35,17 @@ export default function Nav({
 }) {
   const pathname = usePathname();
 
-  const current = pathname?.startsWith("/predicciones")
-    ? "Predicciones"
-    : pathname?.startsWith("/tablero")
-      ? "Tablero"
-      : pathname?.startsWith("/sources")
-        ? "Fuentes"
-        : pathname?.startsWith("/dashboard") || pathname?.startsWith("/meta")
-          ? "Briefing"
-          : "";
+  const current = pathname?.startsWith("/hoy")
+    ? "Hoy"
+    : pathname?.startsWith("/predicciones")
+      ? "Predicciones"
+      : pathname?.startsWith("/tablero")
+        ? "Tablero"
+        : pathname?.startsWith("/sources")
+          ? "Fuentes"
+          : pathname?.startsWith("/dashboard") || pathname?.startsWith("/meta")
+            ? "Briefing"
+            : "";
 
   const themeSegs = ([
     { key: "light" as ThemeMode, label: "Claro" },
