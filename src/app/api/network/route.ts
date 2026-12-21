@@ -57,17 +57,29 @@ export async function GET() {
     for (const r of rows) articleCounts.set(r.threadId, r.count);
   }
 
-  // Último veredicto por teatro
+  // Último veredicto por teatro + actividad reciente (24 h) + desviación
   const verdictMap = new Map<number, string>();
+  const freshSet = new Set<number>();
+  const devMap = new Map<number, boolean>();
+  const cutoff24 = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const hasDev = (deviation: string | null): boolean => {
+    if (!deviation) return false;
+    const d = deviation.toLowerCase();
+    return !(d.includes("no aplica") || d.includes("primer análisis") || d.includes("sin desviaciones") || d.includes("no hay desviación"));
+  };
   for (const t of allThreads) {
     const latest = db
-      .select({ verdict: analyses.verdict })
+      .select({ verdict: analyses.verdict, deviation: analyses.deviation, analysisDate: analyses.analysisDate })
       .from(analyses)
       .where(eq(analyses.threadId, t.id))
       .orderBy(desc(analyses.analysisDate))
       .limit(1)
       .get();
-    if (latest) verdictMap.set(t.id, latest.verdict);
+    if (latest) {
+      verdictMap.set(t.id, latest.verdict);
+      if (latest.analysisDate >= cutoff24) freshSet.add(t.id);
+      devMap.set(t.id, hasDev(latest.deviation));
+    }
   }
 
   // Todos los links
@@ -145,6 +157,8 @@ export async function GET() {
         primaryDomain: domains[0] ?? null,
         tensionLevel: t.tensionLevel ?? null,
         articleCount: articleCounts.get(t.id) ?? 0,
+        fresh: freshSet.has(t.id),
+        hasDeviation: devMap.get(t.id) ?? false,
       };
     });
 

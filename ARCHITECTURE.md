@@ -922,3 +922,19 @@ nuevas; no se rompió nada de lo existente).
   presupuesto cubre razonamiento + respuesta; con los campos v2 la respuesta
   creció y aparecían `finish_reason="length"` → JSON truncado en ~1/3 de los
   hilos.
+
+### 15.7 Tablero: la red como cerebro 3D (canvas 2D, sin WebGL)
+
+- `src/app/tablero/graph-utils.ts`: tipos, colores, `shortestPath` (BFS) y
+  `computePropagation` (relajación de exposición máxima, 3 saltos,
+  atenuación (fuerza/3) × (estable ? 0.8 : 0.55) × 0.58, umbral 15 %).
+- `src/app/tablero/NetworkBrain.tsx`: canvas 2D con layout d3-force (x,y) +
+  capa z por macro-dominio (proyección en perspectiva, auto-rotación,
+  arrastrar=orbitar, rueda/pinza=zoom), niebla por profundidad, halo en
+  neuronas activas (análisis en 24 h), anillo rojo en activas con desviación,
+  pulsos viajando por sinapsis activas. Respeta `prefers-reduced-motion`.
+  Selección de neurona/sinapsis por hit-testing en canvas.
+- `/api/network` añade por nodo `fresh` (análisis en 24 h) y `hasDeviation`.
+- Panel lateral: **Propagación** («⚡ Propagar desde aquí» → teatros expuestos
+  con nº de saltos y % de exposición), **Cadena de transmisión** (ruta),
+  **Vecindario** y ficha del teatro.

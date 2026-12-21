@@ -1,15 +1,26 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import type { CSSProperties } from "react";
 import Link from "next/link";
 import { IBM_Plex_Mono, Playfair_Display } from "next/font/google";
 import { geoNaturalEarth1, geoPath } from "d3-geo";
-import { forceSimulation, forceLink, forceManyBody, forceCenter, forceCollide } from "d3-force";
 import * as topojson from "topojson-client";
 import worldTopo from "world-atlas/countries-110m.json";
 import lookup from "country-code-lookup";
 import Nav from "@/components/Nav";
+import NetworkBrain from "./NetworkBrain";
+import {
+  DOMAIN_COLORS,
+  abbrevTitle,
+  edgeKey,
+  edgeEndpoint,
+  shortestPath,
+  computePropagation,
+  type NetworkNode,
+  type NetworkEdge,
+  type NetworkData,
+} from "./graph-utils";
 
 /*
  * /tablero — Dos vistas del tablero global: MAPA y RED.
@@ -123,106 +134,6 @@ const TENSION_FILL = (t: number, dark: boolean): string => {
 const COUNTRY_EMPTY_FILL = (dark: boolean): string =>
   dark ? "oklch(0.22 0.005 74)" : "oklch(0.9 0.004 95)";
 
-// Tipos de red
-type NetworkNode = { id: number; title: string; verdict: string | null; domains: string[]; primaryDomain: string | null; tensionLevel: number | null; articleCount: number };
-type NetworkEdge = { source: number | NetworkNode; target: number | NetworkNode; linkType: string; strength: number; rationale: string; timesConfirmed: number; stable: boolean };
-type NetworkData = { nodes: NetworkNode[]; edges: NetworkEdge[] };
-
-// Dominio → color (leyenda de la red)
-const DOMAIN_COLORS: Record<string, string> = {
-  energia_fosil: "oklch(0.68 0.12 55)",
-  energia_nuclear: "oklch(0.68 0.12 85)",
-  energia_renovable: "oklch(0.6 0.1 140)",
-  rutas_maritimas: "oklch(0.62 0.1 220)",
-  rutas_terrestres: "oklch(0.62 0.1 240)",
-  minerales_criticos: "oklch(0.66 0.12 30)",
-  semiconductores: "oklch(0.6 0.1 300)",
-  armas_convencionales: "oklch(0.66 0.12 20)",
-  armas_estrategicas: "oklch(0.66 0.12 350)",
-  agua_alimentos: "oklch(0.62 0.1 160)",
-  finanzas: "oklch(0.6 0.1 260)",
-  datos_infraestructura: "oklch(0.6 0.1 200)",
-  migracion: "oklch(0.62 0.1 90)",
-  industria_manufactura: "oklch(0.62 0.1 70)",
-  territorio: "oklch(0.64 0.1 40)",
-  influencia_politica: "oklch(0.6 0.02 82)",
-  other: "oklch(0.5 0.01 82)",
-};
-
-// linkType → estilo de arista
-const LINK_STYLE: Record<string, string> = {
-  cadena_material: "solid",
-  mismo_bloque: "solid",
-  presion_coordinada: "dashed",
-  competencia_recurso: "dashed",
-  distraccion: "dotted",
-  motor_interno: "dotted",
-};
-
-// Abrevia el título de un teatro para la etiqueta del grafo.
-function abbrevTitle(title: string, max = 32): string {
-  const cleaned = title.replace(/\s*[-—–|]\s*/g, " · ");
-  return cleaned.length > max ? cleaned.slice(0, max - 1) + "…" : cleaned;
-}
-
-// Clave de par no dirigido (para identificar aristas de forma estable).
-function edgeKey(a: number, b: number): string {
-  return a < b ? `${a}-${b}` : `${b}-${a}`;
-}
-
-function edgeEndpoint(v: number | NetworkNode): number {
-  return typeof v === "object" ? (v as NetworkNode).id : v;
-}
-
-/*
- * shortestPath — BFS sobre la red (no dirigida). Devuelve los ids de la
- * cadena de teatros entre `from` y `to` y las claves de las aristas que la
- * forman. Es la "cadena de transmisión": si se mueve un teatro, por qué
- * vínculos materiales llega el efecto al otro.
- */
-function shortestPath(
-  net: NetworkData | null,
-  from: number,
-  to: number
-): { nodes: number[]; edges: Set<string> } | null {
-  if (!net || from === to) return null;
-  const adj = new Map<number, number[]>();
-  for (const e of net.edges) {
-    const s = edgeEndpoint(e.source);
-    const t = edgeEndpoint(e.target);
-    if (!adj.has(s)) adj.set(s, []);
-    if (!adj.has(t)) adj.set(t, []);
-    adj.get(s)!.push(t);
-    adj.get(t)!.push(s);
-  }
-  const prev = new Map<number, number>();
-  const seen = new Set<number>([from]);
-  const queue: number[] = [from];
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    if (cur === to) break;
-    for (const nb of adj.get(cur) ?? []) {
-      if (!seen.has(nb)) {
-        seen.add(nb);
-        prev.set(nb, cur);
-        queue.push(nb);
-      }
-    }
-  }
-  if (!seen.has(to)) return null;
-  const path: number[] = [to];
-  let cur = to;
-  while (cur !== from) {
-    const p = prev.get(cur);
-    if (p === undefined) return null;
-    cur = p;
-    path.unshift(cur);
-  }
-  const edges = new Set<string>();
-  for (let i = 0; i < path.length - 1; i++) edges.add(edgeKey(path[i], path[i + 1]));
-  return { nodes: path, edges };
-}
-
 export default function TableroPage() {
   const [view, setView] = useState<"mapa" | "red">("mapa");
   const [themePref, setThemePref] = useState<ThemeMode>("auto");
@@ -232,35 +143,13 @@ export default function TableroPage() {
   const [selectedCountry, setSelectedCountry] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<NetworkNode | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<{ source: number; target: number; linkType: string; strength: number; rationale: string; stable: boolean } | null>(null);
-  const [hoveredNode, setHoveredNode] = useState<number | null>(null);
   const [hoveredCountry, setHoveredCountry] = useState<{ code: string; name: string; tension: number } | null>(null);
   // Filtros y ruta del tablero de red (función: "¿qué contagia a qué?")
   const [activeDomain, setActiveDomain] = useState<string | null>(null);
   const [activeLinkType, setActiveLinkType] = useState<string | null>(null);
   const [pathFrom, setPathFrom] = useState<number | null>(null);
   const [pathTo, setPathTo] = useState<number | null>(null);
-
-  // Tamaño real del contenedor del GRAFO (vía ResizeObserver). Solo el grafo
-  // necesita medición; el mapa usa proyección fija (1000x520) y escala con
-  // viewBox, sin re-proyección (eso distorsionaba la geografía).
-  const graphRef = useRef<HTMLDivElement>(null);
-  const [vizSize, setVizSize] = useState({ width: 1000, height: 600 });
-
-  useEffect(() => {
-    if (view !== "red") return;
-    const el = graphRef.current;
-    if (!el) return;
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setVizSize({ width: rect.width, height: rect.height });
-      }
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [view]);
+  const [propagateFrom, setPropagateFrom] = useState<number | null>(null);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -307,31 +196,6 @@ export default function TableroPage() {
     return geoNaturalEarth1().fitSize([1000, 520], countries as any);
   }, [countries]);
   const pathGen = useMemo(() => (projection ? geoPath(projection) : null), [projection]);
-
-  // Layout del grafo — calculado SINCRÓNICAMENTE (useMemo), no en useEffect.
-  // Así los nodos SIEMPRE tienen x/y en el primer render: sin parpadeo NaN.
-  const graphLayout = useMemo(() => {
-    if (view !== "red" || !net || net.nodes.length === 0) return null;
-    const nodes = net.nodes.map((n) => ({ ...n }));
-    /*
-     * DEFENSA: d3-force lanza "node not found" si una arista apunta a un
-     * nodo ausente. La API ya filtra, pero aquí se vuelve a comprobar.
-     */
-    const nodeIds = new Set(nodes.map((n) => n.id));
-    const edges = net.edges
-      .filter((e) => nodeIds.has(edgeEndpoint(e.source)) && nodeIds.has(edgeEndpoint(e.target)))
-      .map((e) => ({ ...e }));
-    const W = Math.max(400, vizSize.width);
-    const H = Math.max(400, vizSize.height);
-    const sim = forceSimulation(nodes as any)
-      .force("link", forceLink(edges as any).id((d: any) => d.id).distance(Math.min(W, H) / 6).strength((l: any) => 0.5 + l.strength / 6))
-      .force("charge", forceManyBody().strength(-Math.min(W, H) / 8))
-      .force("center", forceCenter(W / 2, H / 2).strength(0.1))
-      .force("collide", forceCollide((d: any) => 16 + Math.sqrt(d.articleCount || 1) * 1.5))
-      .stop();
-    sim.tick(200);
-    return { nodes: nodes as any[], edges: edges as any[], W, H };
-  }, [view, net, vizSize.width, vizSize.height]);
 
   // panel lateral por país
   const selectedCountryData = selectedCountry ? countryByCode.get(selectedCountry) : null;
@@ -383,45 +247,13 @@ export default function TableroPage() {
   }, [net, pathFrom, pathTo]);
   const pathMissing = pathFrom !== null && pathTo !== null && pathFrom !== pathTo && !pathResult;
 
+  // Propagación: exposición de cada teatro si el origen se "enciende"
+  const propagation = useMemo(
+    () => (propagateFrom !== null ? computePropagation(net, propagateFrom) : null),
+    [net, propagateFrom]
+  );
+
   // Vecindario del nodo enfocado (seleccionado o con hover): él + vecinos + aristas
-  const focusId: number | null = selectedNode?.id ?? hoveredNode;
-  const neighborhood = useMemo(() => {
-    if (focusId === null) return null;
-    const ids = new Set<number>([focusId]);
-    const ekeys = new Set<string>();
-    for (const e of validEdges) {
-      const s = edgeEndpoint(e.source);
-      const t = edgeEndpoint(e.target);
-      if (s === focusId || t === focusId) {
-        ids.add(s);
-        ids.add(t);
-        ekeys.add(edgeKey(s, t));
-      }
-    }
-    return { ids, ekeys };
-  }, [focusId, validEdges]);
-
-  const nodeVisible = (n: NetworkNode): boolean => {
-    if (pathResult) return pathResult.nodes.includes(n.id);
-    if (neighborhood) return neighborhood.ids.has(n.id);
-    if (activeDomain && !(n.domains ?? []).includes(activeDomain)) return false;
-    return true;
-  };
-
-  const edgeVisible = (e: { linkType: string; source: number | NetworkNode; target: number | NetworkNode }): boolean => {
-    const s = edgeEndpoint(e.source);
-    const t = edgeEndpoint(e.target);
-    if (pathResult) return pathResult.edges.has(edgeKey(s, t));
-    if (neighborhood) return neighborhood.ekeys.has(edgeKey(s, t));
-    if (activeDomain) {
-      const a = nodeById.get(s);
-      const b = nodeById.get(t);
-      return !!(a?.domains ?? []).includes(activeDomain) || !!(b?.domains ?? []).includes(activeDomain);
-    }
-    if (activeLinkType && e.linkType !== activeLinkType) return false;
-    return true;
-  };
-
   const sortedNodes = [...(net?.nodes ?? [])].sort((a, b) => a.title.localeCompare(b.title, "es"));
 
   return (
@@ -602,7 +434,7 @@ export default function TableroPage() {
                     <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Ruta</span>
                     <select
                       value={pathFrom ?? ""}
-                      onChange={(e) => setPathFrom(e.target.value ? Number(e.target.value) : null)}
+                      onChange={(e) => { setPathFrom(e.target.value ? Number(e.target.value) : null); setPropagateFrom(null); }}
                       aria-label="Teatro origen de la ruta"
                       className={ibmPlexMono.className}
                       style={{ ...SELECT_STYLE, maxWidth: 220 }}
@@ -615,7 +447,7 @@ export default function TableroPage() {
                     <span className={`${ibmPlexMono.className}`} style={{ fontSize: 11, color: "var(--faint)" }}>→</span>
                     <select
                       value={pathTo ?? ""}
-                      onChange={(e) => setPathTo(e.target.value ? Number(e.target.value) : null)}
+                      onChange={(e) => { setPathTo(e.target.value ? Number(e.target.value) : null); setPropagateFrom(null); }}
                       aria-label="Teatro destino de la ruta"
                       className={ibmPlexMono.className}
                       style={{ ...SELECT_STYLE, maxWidth: 220 }}
@@ -637,86 +469,90 @@ export default function TableroPage() {
                     )}
                   </div>
                 )}
-                <div className="flex-1 min-w-0" style={{ border: "1px solid var(--line)", background: "var(--map-bg)", borderRadius: 2 }}>
-                <div ref={graphRef} style={{ width: "100%", height: vizHeight }}>
-                <svg viewBox={`0 0 ${graphLayout?.W ?? vizSize.width} ${graphLayout?.H ?? vizSize.height}`} preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: "100%", display: "block", touchAction: "none" }}>
-                  {graphLayout && graphLayout.edges.map((e: any, i: number) => {
-                    const a = typeof e.source === "object" ? e.source : null;
-                    const b = typeof e.target === "object" ? e.target : null;
-                    if (!a || !b) return null;
-                    const visible = edgeVisible(e);
-                    const isPathEdge = pathResult ? pathResult.edges.has(edgeKey(a.id, b.id)) : false;
-                    const isSelectedEdge = selectedEdge && ((selectedEdge.source === a.id && selectedEdge.target === b.id) || (selectedEdge.source === b.id && selectedEdge.target === a.id));
-                    const stroke = isPathEdge ? "var(--accent)" : e.stable ? "var(--fg)" : "var(--node-link)";
-                    const dash = LINK_STYLE[e.linkType] === "dashed" ? "6 4" : LINK_STYLE[e.linkType] === "dotted" ? "2 4" : "none";
-                    return (
-                      <line
-                        key={i}
-                        x1={a.x} y1={a.y} x2={b.x} y2={b.y}
-                        stroke={stroke}
-                        strokeWidth={(e.strength || 1) + (e.stable ? 0.5 : 0) + (isPathEdge ? 1.5 : 0)}
-                        strokeDasharray={dash}
-                        opacity={!visible ? 0.05 : isSelectedEdge || isPathEdge ? 1 : e.stable ? 0.6 : 0.3}
-                        style={{ cursor: "pointer" }}
-                        onClick={() => { setSelectedEdge({ source: a.id, target: b.id, linkType: e.linkType, strength: e.strength, rationale: e.rationale, stable: e.stable }); setSelectedNode(null); }}
+                <div style={{ border: "1px solid var(--line)", background: "var(--map-bg)", borderRadius: 2, overflow: "hidden" }}>
+                  <div style={{ width: "100%", height: vizHeight, position: "relative" }}>
+                    {net && (
+                      <NetworkBrain
+                        nodes={net.nodes}
+                        edges={validEdges}
+                        theme={effectiveTheme}
+                        selectedNodeId={selectedNode?.id ?? null}
+                        selectedEdgeKey={selectedEdge ? edgeKey(selectedEdge.source, selectedEdge.target) : null}
+                        activeDomain={activeDomain}
+                        activeLinkType={activeLinkType}
+                        path={pathResult?.nodes ?? null}
+                        propagation={propagation}
+                        onSelectNode={(id) => {
+                          const n = nodeById.get(id);
+                          if (n) {
+                            setSelectedNode(n);
+                            setSelectedEdge(null);
+                            setPropagateFrom(null);
+                          }
+                        }}
+                        onSelectEdge={(e) => {
+                          setSelectedEdge({ source: e.source, target: e.target, linkType: e.linkType, strength: e.strength, rationale: e.rationale, stable: e.stable });
+                          setSelectedNode(null);
+                          setPropagateFrom(null);
+                        }}
                       />
-                    );
-                  })}
-                  {graphLayout && graphLayout.nodes.map((n: any, i: number) => {
-                    const visible = nodeVisible(n);
-                    const isSelected = selectedNode?.id === n.id;
-                    const isNeighbor = !!neighborhood && neighborhood.ids.has(n.id) && !isSelected;
-                    const inPath = !!pathResult && pathResult.nodes.includes(n.id);
-                    const r = 10 + Math.sqrt(n.articleCount || 1) * 1.8;
-                    const color = DOMAIN_COLORS[n.primaryDomain ?? "other"] ?? DOMAIN_COLORS.other;
-                    const label = abbrevTitle(n.title, 36);
-                    return (
-                      <g
-                        key={i}
-                        transform={`translate(${n.x},${n.y})`}
-                        opacity={visible ? 1 : 0.12}
-                        style={{ cursor: "pointer" }}
-                        onMouseEnter={() => setHoveredNode(n.id)}
-                        onMouseLeave={() => setHoveredNode(null)}
-                        onClick={() => { setSelectedNode(n); setSelectedEdge(null); }}
-                      >
-                        {inPath && <circle r={r + 5} fill="none" stroke="var(--accent)" strokeWidth={1.5} />}
-                        <circle r={r} fill={color} fillOpacity={isSelected ? 1 : 0.7} stroke={isSelected ? "var(--fg-strong)" : isNeighbor ? "var(--fg)" : "transparent"} strokeWidth={1.5} />
-                        <text
-                          dy={-r - 5}
-                          textAnchor="middle"
-                          style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 12, letterSpacing: ".03em", fill: "var(--fg)", pointerEvents: "none" }}
-                        >
-                          {label}
-                        </text>
-                        <title>{n.title}</title>
-                      </g>
-                    );
-                  })}
-                  </svg>
-                </div>
-                {/* Leyenda: SOLO dominios presentes en los nodos visibles */}
-                <div className={`${ibmPlexMono.className} flex items-center gap-2 flex-wrap`} style={{ padding: "10px 16px", borderTop: "1px solid var(--line)", fontSize: 8.5, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--faint)" }}>
-                  {(() => {
-                    const present = new Set<string>();
-                    for (const n of net?.nodes ?? []) for (const d of n.domains ?? []) present.add(d);
-                    return [...present].map((k) => (
-                      <span key={k} className="flex items-center gap-1"><span style={{ width: 8, height: 8, background: DOMAIN_COLORS[k] ?? DOMAIN_COLORS.other, display: "inline-block", borderRadius: "50%" }}></span>{k.replace(/_/g, " ")}</span>
-                    ));
-                  })()}
-                  <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, display: "inline-block", borderRadius: "50%", border: "1px solid var(--node-link)" }}></span>estable</span>
-                </div>
-                </div>
-                {net && net.edges.length < 15 && (
-                  <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--faint)", padding: "10px 2px" }}>
-                    La red se densifica con cada corrida semanal; las conexiones confirmadas varias veces se marcan como estables.
+                    )}
                   </div>
-                )}
+                  {/* Leyenda */}
+                  <div className={`${ibmPlexMono.className} flex items-center gap-2 flex-wrap`} style={{ padding: "10px 16px", borderTop: "1px solid var(--line)", fontSize: 8.5, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--faint)" }}>
+                    {(() => {
+                      const present = new Set<string>();
+                      for (const n of net?.nodes ?? []) for (const d of n.domains ?? []) present.add(d);
+                      return [...present].map((k) => (
+                        <span key={k} className="flex items-center gap-1"><span style={{ width: 8, height: 8, background: DOMAIN_COLORS[k] ?? DOMAIN_COLORS.other, display: "inline-block", borderRadius: "50%" }}></span>{k.replace(/_/g, " ")}</span>
+                      ));
+                    })()}
+                    <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, display: "inline-block", borderRadius: "50%", background: "var(--unread)", boxShadow: "0 0 6px var(--unread)" }}></span>activa (24 h)</span>
+                    <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, display: "inline-block", borderRadius: "50%", border: "1.5px solid var(--alarm)" }}></span>desviación activa</span>
+                    <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, display: "inline-block", borderRadius: "50%", border: "1.5px solid var(--accent)" }}></span>ruta / propagación</span>
+                  </div>
+                </div>
+                <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--faint)", padding: "10px 2px" }}>
+                  Arrastra para rotar · rueda o pinza para zoom · pulsa una neurona o una sinapsis · los destellos recorren las sinapsis activas
+                </div>
               </div>
 
               {/* Panel lateral red — ancho flexible */}
               <div className="w-full lg:flex-[1] lg:min-w-[300px] shrink-0">
-                {pathResult ? (
+                {propagation ? (
+                  <div style={{ border: "1px solid var(--line)", borderRadius: 2, padding: "18px 20px" }}>
+                    <div className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--accent)", fontWeight: 600 }}>Propagación</div>
+                    <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)", margin: "4px 0 12px" }}>
+                      Si se mueve en «{nodeById.get(propagation.source)?.title ?? `Teatro ${propagation.source}`}»
+                    </div>
+                    <div style={{ fontSize: 13.5, lineHeight: 1.5, color: "var(--fg)", marginBottom: 10 }}>
+                      {propagation.order.length === 0
+                        ? "Ningún teatro expuesto a 3 saltos (vínculos demasiado débiles)."
+                        : `${propagation.order.length} teatro${propagation.order.length > 1 ? "s" : ""} expuesto${propagation.order.length > 1 ? "s" : ""} · ${propagation.edges.size} vínculo${propagation.edges.size > 1 ? "s" : ""} de transmisión`}
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {propagation.order.map((id) => {
+                        const n = nodeById.get(id);
+                        const exp = Math.round((propagation.exposure.get(id) ?? 0) * 100);
+                        const hop = propagation.hops.get(id) ?? 0;
+                        return (
+                          <button
+                            key={id}
+                            onClick={() => { if (n) { setSelectedNode(n); setSelectedEdge(null); setPropagateFrom(null); } }}
+                            style={{ textAlign: "left", background: "transparent", border: "1px solid var(--line)", borderRadius: 2, padding: "7px 9px", cursor: "pointer" }}
+                          >
+                            <div className={`${ibmPlexMono.className} flex justify-between gap-2`} style={{ fontSize: 8.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--muted)" }}>
+                              <span>{hop} salto{hop > 1 ? "s" : ""}</span>
+                              <span style={{ color: "var(--accent)" }}>exposición {exp}%</span>
+                            </div>
+                            <div style={{ fontSize: 12.5, color: "var(--fg)", lineHeight: 1.35, marginTop: 2 }}>{n?.title ?? `Teatro ${id}`}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button onClick={() => setPropagateFrom(null)} className={ibmPlexMono.className} style={{ marginTop: 12, fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", cursor: "pointer", border: "1px solid var(--line)", background: "transparent", color: "var(--muted)", borderRadius: 2, padding: "4px 10px" }}>Detener propagación</button>
+                  </div>
+                ) : pathResult ? (
                   <div style={{ border: "1px solid var(--line)", borderRadius: 2, padding: "18px 20px" }}>
                     <div className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--accent)", fontWeight: 600 }}>Cadena de transmisión</div>
                     <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)", margin: "4px 0 12px" }}>
@@ -768,6 +604,13 @@ export default function TableroPage() {
                       ))}
                     </div>
                     <Link href={`/dashboard/${selectedNode.id}`} className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--accent)" }}>Ver teatro →</Link>
+                    <button
+                      onClick={() => { setPropagateFrom(selectedNode.id); setPathFrom(null); setPathTo(null); }}
+                      className={ibmPlexMono.className}
+                      style={{ marginLeft: 14, fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", cursor: "pointer", border: "1px solid var(--accent)", background: "transparent", color: "var(--accent)", borderRadius: 2, padding: "4px 10px", fontWeight: 600 }}
+                    >
+                      ⚡ Propagar desde aquí
+                    </button>
                     {(() => {
                       const links = validEdges
                         .filter((e) => edgeEndpoint(e.source) === selectedNode.id || edgeEndpoint(e.target) === selectedNode.id)
