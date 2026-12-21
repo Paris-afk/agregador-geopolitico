@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db/index";
-import { threads, analyses, articles, articleThreads, sources, predictions, events, architectures } from "@/lib/db/schema";
+import { threads, analyses, articles, articleThreads, sources, predictions, events, architectures, threadFollows, threadLinks } from "@/lib/db/schema";
 import { eq, and, desc, asc } from "drizzle-orm";
 import { getThreadPerspectiveCoverage } from "@/lib/threads";
 import { byIso } from "country-code-lookup";
@@ -133,6 +133,35 @@ export async function GET(
     })
     .slice(0, 8);
 
+  /*
+   * ¿El lector sigue este teatro? (★ thread_follows) y sus conexiones con
+   * otros teatros (thread_links): la narrativa que "une" noticias — cada
+   * conexión lleva su linkType, fuerza y racional material.
+   */
+  const followed = !!db.select().from(threadFollows).where(eq(threadFollows.threadId, id)).get();
+
+  const allLinks = db.select().from(threadLinks).all();
+  const connectedIds = new Set<number>();
+  const myLinks = allLinks
+    .filter((l) => l.threadA === id || l.threadB === id)
+    .sort((a, b) => b.strength - a.strength || b.timesConfirmed - a.timesConfirmed);
+  for (const l of myLinks) connectedIds.add(l.threadA === id ? l.threadB : l.threadA);
+  const connectedRows = connectedIds.size > 0 ? db.select().from(threads).all() : [];
+  const connTitle = new Map(connectedRows.map((t) => [t.id, t.title]));
+  const connections = myLinks.slice(0, 12).map((l) => {
+    const otherId = l.threadA === id ? l.threadB : l.threadA;
+    return {
+      threadId: otherId,
+      title: connTitle.get(otherId) ?? `Teatro ${otherId}`,
+      linkType: l.linkType,
+      strength: l.strength,
+      rationale: l.rationale,
+      timesConfirmed: l.timesConfirmed,
+      stable: l.timesConfirmed >= 2,
+      active: connectedRows.find((t) => t.id === otherId)?.active ?? null,
+    };
+  });
+
   return NextResponse.json({
     thread: {
       id: thread.id,
@@ -155,5 +184,7 @@ export async function GET(
     events: threadEvents,
     openPredictions,
     architectures: relatedArchitectures,
+    followed,
+    connections,
   });
 }

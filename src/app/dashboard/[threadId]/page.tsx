@@ -169,6 +169,26 @@ type ThreadData = {
   events?: ThreadEvent[];
   openPredictions?: OpenPrediction[];
   architectures?: ThreadArchitecture[];
+  followed?: boolean;
+  connections?: Array<{
+    threadId: number;
+    title: string;
+    linkType: string;
+    strength: number;
+    rationale: string;
+    timesConfirmed: number;
+    stable: boolean;
+    active: boolean | null;
+  }>;
+};
+
+const LINK_TYPE_LABEL: Record<string, string> = {
+  cadena_material: "Cadena material",
+  mismo_bloque: "Mismo bloque",
+  presion_coordinada: "Presión coordinada",
+  competencia_recurso: "Competencia por recurso",
+  distraccion: "Distracción",
+  motor_interno: "Motor interno",
 };
 
 const EVENT_TYPE_LABEL: Record<string, string> = {
@@ -205,6 +225,7 @@ export default function ThreadDetailPage() {
   const threadId = params.threadId as string;
   const [data, setData] = useState<ThreadData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [followed, setFollowed] = useState(false);
   const [themePref, setThemePref] = useState<ThemeMode>("auto");
   const [systemDark, setSystemDark] = useState(false);
   useEffect(() => {
@@ -222,7 +243,18 @@ export default function ThreadDetailPage() {
       try {
         const res = await fetch(`/api/threads/${threadId}`);
         const json = await res.json();
-        if (res.ok) setData(json);
+        if (res.ok) {
+          setData(json);
+          setFollowed(!!json.followed);
+          // Señal implícita: el lector ha abierto este teatro (perfil de interés)
+          if (json.thread?.id) {
+            fetch("/api/signals", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ threadId: json.thread.id, signalType: "visto" }),
+            }).catch(() => {});
+          }
+        }
       } catch (err) {
         console.error(err);
       } finally {
@@ -231,6 +263,18 @@ export default function ThreadDetailPage() {
     }
     load();
   }, [threadId]);
+
+  // ★ Seguir / dejar de seguir este teatro (optimista)
+  function toggleFollow() {
+    if (!data) return;
+    const nowFollowing = !followed;
+    setFollowed(nowFollowing);
+    fetch("/api/follows", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId: data.thread.id, follow: nowFollowing }),
+    }).catch(() => setFollowed(!nowFollowing));
+  }
 
   // Marcar leído automáticamente al entrar
   useEffect(() => {
@@ -335,6 +379,21 @@ export default function ThreadDetailPage() {
             </div>
             <div className={ibmPlexMono.className} style={{ fontSize: "10.5px", letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)", marginTop: 10 }}>
               {dateStr} · {articleCount} artículos analizados
+            </div>
+            <div style={{ marginTop: 12 }}>
+              <button
+                onClick={toggleFollow}
+                aria-pressed={followed}
+                className={ibmPlexMono.className}
+                style={{
+                  fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", cursor: "pointer",
+                  border: `1px solid ${followed ? "var(--unread)" : "var(--line-strong)"}`, borderRadius: 3, padding: "4px 12px",
+                  background: followed ? "var(--unread-soft)" : "transparent",
+                  color: followed ? "var(--unread)" : "var(--muted)", fontWeight: 600,
+                }}
+              >
+                {followed ? "★ Siguiendo" : "☆ Seguir teatro"}
+              </button>
             </div>
 
             {/* Veredicto */}
@@ -536,6 +595,34 @@ export default function ThreadDetailPage() {
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {/* CONEXIONES — teatros unidos por cadena material (thread_links) */}
+            {(data.connections?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 52 }}>
+                <div className="flex items-center gap-[14px] mb-[18px]">
+                  <span className={ibmPlexMono.className} style={{ fontSize: 11, letterSpacing: ".24em", textTransform: "uppercase", color: "var(--fg-strong)", fontWeight: 600 }}>Conexiones</span>
+                  <span className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--faint)" }}>teatros unidos por cadena material</span>
+                  <span style={{ flex: 1, height: 1, background: "var(--line)" }}></span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {(data.connections ?? []).map((c) => (
+                    <Link key={c.threadId} href={`/dashboard/${c.threadId}`} style={{ textDecoration: "none" }}>
+                      <div className="py-3 px-4 border rounded-sm hover:opacity-80 transition-colors" style={{ borderColor: "var(--line)" }}>
+                        <div className={`${ibmPlexMono.className} flex items-center gap-3 flex-wrap`} style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--muted)" }}>
+                          <span style={{ color: "var(--unread)", fontWeight: 600 }}>{LINK_TYPE_LABEL[c.linkType] ?? c.linkType.replace(/_/g, " ")}</span>
+                          <span>Fuerza {c.strength}/3</span>
+                          <span style={{ color: c.stable ? "var(--fg)" : "var(--faint)" }}>{c.stable ? `Estable ×${c.timesConfirmed}` : "Reciente"}</span>
+                          {c.active === false && <span style={{ color: "var(--faint)" }}>teatro inactivo</span>}
+                          <span className="ml-auto" style={{ color: "var(--faint)" }}>→</span>
+                        </div>
+                        <div style={{ marginTop: 4, fontSize: 15.5, fontWeight: 600, color: "var(--fg-strong)" }}>{c.title}</div>
+                        <p style={{ margin: "5px 0 0", fontSize: 14, lineHeight: 1.55, color: "var(--fg)" }}>{c.rationale}</p>
+                      </div>
+                    </Link>
+                  ))}
                 </div>
               </div>
             )}

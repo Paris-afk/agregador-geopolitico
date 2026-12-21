@@ -71,9 +71,42 @@ type DashboardRow = {
   };
   newArticlesToday: number;
   heroImage: string | null;
+  // Motor de recomendación (opcionales: la API los añade siempre)
+  score?: number;
+  baseScore?: number;
+  affinity?: number;
+  followed?: boolean;
+  explore?: boolean;
+  dismissed?: boolean;
+  why?: string[];
+  connections?: Array<{ threadId: number; title: string; linkType: string; strength: number; stable: boolean }>;
 };
 
-type DashboardData = { rows: DashboardRow[]; unreadCount: number };
+const LINK_LABEL: Record<string, string> = {
+  cadena_material: "Cadena material",
+  mismo_bloque: "Mismo bloque",
+  presion_coordinada: "Presión coordinada",
+  competencia_recurso: "Competencia por recurso",
+  distraccion: "Distracción",
+  motor_interno: "Motor interno",
+};
+
+type DashboardData = {
+  rows: DashboardRow[];
+  unreadCount: number;
+  personalized?: boolean;
+  signalCount?: number;
+  followedThreadIds?: number[];
+};
+
+/** Envía una señal implícita al motor de recomendación (fire-and-forget). */
+function postSignal(threadId: number, signalType: "expandido" | "leido" | "visto" | "no_me_interesa", analysisId?: number | null) {
+  fetch("/api/signals", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ threadId, analysisId: analysisId ?? null, signalType }),
+  }).catch(() => {});
+}
 
 type BriefItem = { title: string; threadId: number | null; whyNow: string; hypotheses: Array<{ label: string; text: string }>; decidedBy: string; predictionIds: number[] };
 type Brief = { briefDate: string; headline: string; overview: string; items: BriefItem[] };
@@ -220,6 +253,9 @@ export default function DashboardPage() {
    * desaparece delante de sus ojos; se atenúa y se queda.
    */
   const [interacted, setInteracted] = useState<Set<number>>(new Set());
+  // ★ Teatros seguidos (thread_follows) y descartes de esta sesión («no me interesa»)
+  const [followed, setFollowed] = useState<Set<number>>(new Set());
+  const [dismissedIds, setDismissedIds] = useState<Set<number>>(new Set());
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -258,6 +294,7 @@ export default function DashboardPage() {
       const res = await fetch("/api/dashboard");
       const json = await res.json();
       setData(json);
+      if (Array.isArray(json.followedThreadIds)) setFollowed(new Set<number>(json.followedThreadIds));
     } catch (err) {
       console.error(err);
     } finally {
@@ -301,6 +338,7 @@ export default function DashboardPage() {
       next.add(analysisId);
       return next;
     });
+    if (read) postSignal(row.thread.id, "leido", analysisId);
     try {
       const res = await fetch(`/api/analyses/${analysisId}/read`, {
         method: "PATCH",
@@ -323,12 +361,41 @@ export default function DashboardPage() {
     }
   }, []);
 
-  // Expandir una tarjeta cuenta como leerla (clic explícito).
+  // Expandir una tarjeta cuenta como leerla (clic explícito) + señal de interés.
   function handleToggleExpand(row: DashboardRow) {
     const id = row.latestAnalysis.id;
     const opening = expandedId !== id;
     setExpandedId(opening ? id : null);
-    if (opening) void markRead(id, true);
+    if (opening) {
+      void markRead(id, true);
+      postSignal(row.thread.id, "expandido", id);
+    }
+  }
+
+  // ★ Seguir / dejar de seguir un teatro (optimista)
+  function toggleFollow(threadId: number) {
+    const nowFollowing = !followed.has(threadId);
+    setFollowed((prev) => {
+      const next = new Set(prev);
+      if (nowFollowing) next.add(threadId);
+      else next.delete(threadId);
+      return next;
+    });
+    fetch("/api/follows", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId, follow: nowFollowing }),
+    }).catch(() => {});
+  }
+
+  // ✕ No me interesa: sale de la portada en esta sesión + señal negativa
+  function dismissThread(threadId: number) {
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      next.add(threadId);
+      return next;
+    });
+    postSignal(threadId, "no_me_interesa", null);
   }
 
   if (loading) {
@@ -349,7 +416,8 @@ export default function DashboardPage() {
   }
 
   // --- Filtro: solo no leídos (por defecto) + fuente. Las tarjetas ya tocadas se quedan.
-  let rows = data.rows.filter((r) => !onlyUnread || !r.latestAnalysis.read || interacted.has(r.latestAnalysis.id));
+  let rows = data.rows.filter((r) => !dismissedIds.has(r.thread.id));
+  rows = rows.filter((r) => !onlyUnread || !r.latestAnalysis.read || interacted.has(r.latestAnalysis.id));
   if (activeSource) {
     rows = rows.filter((r) => r.perspectiveCoverage.perspectives.some((p) => p.bias === activeSource));
   }
@@ -553,6 +621,9 @@ export default function DashboardPage() {
                   onToggleRead={() => markRead(lead.latestAnalysis.id, !lead.latestAnalysis.read)}
                   onAutoRead={() => markRead(lead.latestAnalysis.id, true)}
                   autoRead={false}
+                  followed={followed.has(lead.thread.id)}
+                  onToggleFollow={() => toggleFollow(lead.thread.id)}
+                  onDismiss={() => dismissThread(lead.thread.id)}
                 />
               )}
               {secondary.map((row) => (
@@ -565,6 +636,9 @@ export default function DashboardPage() {
                   onToggleRead={() => markRead(row.latestAnalysis.id, !row.latestAnalysis.read)}
                   onAutoRead={() => markRead(row.latestAnalysis.id, true)}
                   autoRead
+                  followed={followed.has(row.thread.id)}
+                  onToggleFollow={() => toggleFollow(row.thread.id)}
+                  onDismiss={() => dismissThread(row.thread.id)}
                 />
               ))}
             </section>
@@ -597,6 +671,9 @@ export default function DashboardPage() {
                         onToggleRead={() => markRead(row.latestAnalysis.id, !row.latestAnalysis.read)}
                         onAutoRead={() => markRead(row.latestAnalysis.id, true)}
                         autoRead
+                        followed={followed.has(row.thread.id)}
+                        onToggleFollow={() => toggleFollow(row.thread.id)}
+                        onDismiss={() => dismissThread(row.thread.id)}
                       />
                     ))}
                   </div>
@@ -643,6 +720,9 @@ function FeedCard({
   onToggleRead,
   onAutoRead,
   autoRead,
+  followed,
+  onToggleFollow,
+  onDismiss,
 }: {
   row: DashboardRow;
   variant: "lead" | "list";
@@ -651,6 +731,9 @@ function FeedCard({
   onToggleRead: () => void;
   onAutoRead: () => void;
   autoRead: boolean;
+  followed: boolean;
+  onToggleFollow: () => void;
+  onDismiss: () => void;
 }) {
   const a = row.latestAnalysis;
   const dev = hasDeviation(a.deviation);
@@ -721,6 +804,8 @@ function FeedCard({
         <div className={`${ibmPlexMono.className} flex items-center gap-x-[10px] gap-y-1 flex-wrap`} style={{ fontSize: isLead ? 10.5 : 10, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--muted)", marginBottom: isLead ? 12 : 8 }}>
           {isLead && <span style={{ color: "var(--unread)", fontWeight: 600 }}>Portada</span>}
           <span className="truncate" style={{ maxWidth: "70vw" }}>{row.thread.title}</span>
+          {followed && <span style={{ color: "var(--unread)", fontWeight: 600, flex: "none" }}>★ Siguiendo</span>}
+          {row.explore && <span style={{ color: "var(--muted)", flex: "none", border: "1px solid var(--line-strong)", borderRadius: 2, padding: "0 5px" }}>exploración</span>}
           {dev && <span style={{ color: "var(--alarm)", fontWeight: 600, flex: "none" }}>▲ Desviación</span>}
           <span className="ml-auto flex items-center gap-2 flex-none" style={{ color: "var(--faint)", whiteSpace: "nowrap" }}>
             {formatTimeShort(a.analysisDate)}
@@ -783,7 +868,25 @@ function FeedCard({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={(e) => { e.stopPropagation(); onToggleFollow(); }}
+              aria-pressed={followed}
+              title={followed ? "Dejar de seguir este teatro" : "Seguir este teatro"}
+              className={ibmPlexMono.className}
+              style={{
+                fontSize: 9.5, letterSpacing: ".08em", textTransform: "uppercase", cursor: "pointer",
+                border: `1px solid ${followed ? "var(--unread)" : "var(--line)"}`, borderRadius: 3, padding: "2px 8px",
+                background: "transparent", color: followed ? "var(--unread)" : "var(--muted)",
+              }}
+            >{followed ? "★ Siguiendo" : "☆ Seguir"}</button>
+            <button
+              onClick={(e) => { e.stopPropagation(); onDismiss(); }}
+              title="No me interesa: no mostrar este teatro y penalizarlo"
+              aria-label="No me interesa"
+              className={ibmPlexMono.className}
+              style={{ fontSize: 9.5, letterSpacing: ".08em", textTransform: "uppercase", cursor: "pointer", border: "1px solid var(--line)", borderRadius: 3, padding: "2px 7px", background: "transparent", color: "var(--faint)" }}
+            >✕</button>
             <button onClick={(e) => { e.stopPropagation(); onToggleRead(); }} className={ibmPlexMono.className} style={{
               fontSize: 9.5, letterSpacing: ".08em", textTransform: "uppercase", cursor: "pointer",
               border: `1px solid ${read ? "var(--line)" : "var(--unread)"}`, borderRadius: 3, padding: "2px 8px",
@@ -819,6 +922,27 @@ function FeedCard({
               <div className={`${ibmPlexMono.className}`} style={{ marginTop: 12, fontSize: 10, letterSpacing: ".06em", color: "var(--muted)", lineHeight: 1.6 }}>
                 <span style={{ color: "var(--faint)", textTransform: "uppercase", letterSpacing: ".14em", marginRight: 8 }}>Predicción</span>
                 <span style={{ fontFamily: `${playfair.style.fontFamily}, Georgia, serif`, fontSize: 14.5, letterSpacing: 0, color: "var(--fg)" }}>{a.predictionStatement}</span>
+              </div>
+            )}
+            {(row.connections?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 5 }}>
+                  Conectado con
+                </div>
+                <div className="flex flex-col gap-1">
+                  {(row.connections ?? []).map((c) => (
+                    <Link key={c.threadId} href={`/dashboard/${c.threadId}`} className={`${ibmPlexMono.className}`} style={{ fontSize: 11, letterSpacing: ".03em", color: "var(--fg)", textDecoration: "none", lineHeight: 1.5 }}>
+                      <span style={{ color: "var(--unread)", fontWeight: 600 }}>{LINK_LABEL[c.linkType] ?? c.linkType.replace(/_/g, " ")}</span>
+                      {" · "}{c.title}{c.stable ? " (estable)" : ""} →
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+            {(row.why?.length ?? 0) > 0 && (
+              <div className={`${ibmPlexMono.className}`} style={{ marginTop: 12, fontSize: 9.5, letterSpacing: ".06em", color: "var(--faint)", lineHeight: 1.6 }}>
+                <span style={{ textTransform: "uppercase", letterSpacing: ".14em", marginRight: 8, color: "var(--muted)" }}>¿Por qué veo esto?</span>
+                {(row.why ?? []).join(" · ")}
               </div>
             )}
             <div style={{ marginTop: 16 }}>

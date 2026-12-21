@@ -466,6 +466,36 @@ export const architectures = sqliteTable("architectures", {
 });
 
 /*
+ * user_signals — Señales implícitas del lector para el motor de recomendación.
+ * Sin localStorage (no funciona en este entorno): todo va a SQLite.
+ *
+ *   expandido       → abrió el resumen in-line (peso alto)
+ *   leido           → marcado leído (clic o auto-read al hacer scroll)
+ *   visto           → abrió la página del teatro
+ *   no_me_interesa  → descarta el tema (penaliza el teatro y sus señales)
+ */
+export const userSignals = sqliteTable("user_signals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  threadId: integer("thread_id").references(() => threads.id),
+  analysisId: integer("analysis_id"),
+  signalType: text("signal_type", {
+    enum: ["expandido", "leido", "visto", "no_me_interesa"],
+  }).notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+/*
+ * thread_follows — Seguimiento explícito (★) de un teatro.
+ * Un teatro seguido sube en la portada y alimenta el perfil de interés.
+ */
+export const threadFollows = sqliteTable("thread_follows", {
+  threadId: integer("thread_id")
+    .primaryKey()
+    .references(() => threads.id),
+  createdAt: text("created_at").notNull(),
+});
+
+/*
  * ============================================================================
  * RELATIONS — Definiciones de navegación entre tablas para Drizzle.
  * ============================================================================
