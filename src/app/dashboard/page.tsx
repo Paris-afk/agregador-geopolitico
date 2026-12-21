@@ -1,23 +1,29 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { IBM_Plex_Mono, Playfair_Display } from "next/font/google";
-import { BIAS_LABELS, type BiasValue } from "@/lib/sources-types";
+import type { CSSProperties } from "react";
+import type { BiasValue } from "@/lib/sources-types";
 import Nav from "@/components/Nav";
 
 /*
  * ============================================================================
- * DASHBOARD — Boletín de titulares con navegación a página de detalle.
+ * DASHBOARD — Boletín jerárquico (v3).
  *
- * Cambios respecto a la versión anterior:
- *   - Las tarjetas YA NO se expanden. Son titulares limpios que enlazan
- *     a /dashboard/[threadId] para leer el análisis completo.
- *   - Marcar-leído está en la PÁGINA DE DETALLE (se marca automáticamente
- *     al entrar). Aquí solo mostramos el estado leído/no leído.
- *   - Se conserva: orden por score, optimistic toggleRead (si quieres
- *     marcar desde aquí), filtro "solo no leídos", filtro por fuente, temas.
+ * Objetivo: menos saturación y una lectura con principio y fin.
+ *   - Dos zonas: HOY (teatros con análisis en las últimas 24 h: 1 destacado +
+ *     hasta 4 secundarios) y SEGUIMIENTO (resto de teatros activos, agrupados
+ *     por dominio y colapsables).
+ *   - Por defecto solo no leídos ("Estás al día" cuando no queda nada).
+ *   - El titular es el veredicto del analista. Al pulsarlo se EXPANDE in-line
+ *     (resumen + desviación + predicción + CTA a la página del teatro) y se
+ *     marca como leído.
+ *   - SCROLL = LEÍDO: si el titular permanece visible ≥60 % del viewport
+ *     durante 1,5 s (pestaña visible), se marca leído en background con
+ *     optimistic update (PATCH /api/analyses/[id]/read). El destacado de
+ *     portada NO se auto-marca: requiere clic.
+ *   - Arriba, los movimientos del briefing diario ACH (/hoy).
  * ============================================================================
  */
 
@@ -35,7 +41,7 @@ const playfair = Playfair_Display({
 
 // --- Tipos ---
 
-type Thread = { id: number; title: string; description: string | null; state: string | null };
+type Thread = { id: number; title: string; description: string | null; state: string | null; domains?: string[]; countries?: string[] };
 
 type Analysis = {
   id: number;
@@ -44,7 +50,9 @@ type Analysis = {
   cuiBono: string;
   saidVsDone: string;
   deviation: string | null;
+  strategicIntent?: string | null;
   prediction: string | null;
+  predictionStatement?: string | null;
   verdict: string;
   analysisDate: string;
   createdAt: string;
@@ -67,6 +75,9 @@ type DashboardRow = {
 
 type DashboardData = { rows: DashboardRow[]; unreadCount: number };
 
+type BriefItem = { title: string; threadId: number | null; whyNow: string; hypotheses: Array<{ label: string; text: string }>; decidedBy: string; predictionIds: number[] };
+type Brief = { briefDate: string; headline: string; overview: string; items: BriefItem[] };
+
 // --- Colores por bias ---
 
 const BIAS_INFO: Record<string, { color: string; label: string }> = {
@@ -79,6 +90,27 @@ const BIAS_INFO: Record<string, { color: string; label: string }> = {
   middle_east: { color: "oklch(0.62 0.14 305)", label: "Medio Oriente" },
   anglo_liberal: { color: "oklch(0.68 0.1 195)", label: "Anglo-Liberal" },
   other: { color: "oklch(0.6 0.01 82)", label: "Otra" },
+};
+
+// Vocabulario cerrado de dominios → etiqueta legible para agrupar Seguimiento.
+const DOMAIN_LABELS: Record<string, string> = {
+  energia_fosil: "Energía fósil",
+  energia_nuclear: "Energía nuclear",
+  energia_renovable: "Energía renovable",
+  rutas_maritimas: "Rutas marítimas",
+  rutas_terrestres: "Rutas terrestres",
+  minerales_criticos: "Minerales críticos",
+  semiconductores: "Semiconductores",
+  armas_convencionales: "Armas convencionales",
+  armas_estrategicas: "Armas estratégicas",
+  agua_alimentos: "Agua y alimentos",
+  finanzas: "Finanzas",
+  datos_infraestructura: "Datos e infraestructura",
+  migracion: "Migración",
+  industria_manufactura: "Industria y manufactura",
+  territorio: "Territorio",
+  influencia_politica: "Influencia política",
+  otros: "Otros temas",
 };
 
 // --- Tema ---
@@ -147,17 +179,47 @@ function todayEs() {
   return new Date().toLocaleDateString("es-ES", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
 }
 
+function formatBriefDate(iso: string) {
+  const d = new Date(`${iso}T12:00:00`);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("es-ES", { day: "numeric", month: "long" });
+}
+
+/** Un análisis es "de hoy" si se generó en las últimas 24 horas. */
+function isFreshRow(row: DashboardRow): boolean {
+  const t = new Date(row.latestAnalysis.analysisDate).getTime();
+  return Number.isFinite(t) && Date.now() - t <= 24 * 60 * 60 * 1000;
+}
+
+function clampStyle(lines: number): CSSProperties {
+  return {
+    display: "-webkit-box",
+    WebkitLineClamp: lines,
+    WebkitBoxOrient: "vertical",
+    overflow: "hidden",
+  };
+}
+
 // ============================================================================
 
 export default function DashboardPage() {
-  const router = useRouter();
   const [data, setData] = useState<DashboardData | null>(null);
+  const [brief, setBrief] = useState<Brief | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showUnreadOnly, setShowUnreadOnly] = useState(false);
+  // Por defecto solo no leídos: reduce la saturación. "Ver todos" muestra el resto.
+  const [onlyUnread, setOnlyUnread] = useState(true);
   const [activeSource, setActiveSource] = useState<BiasValue | null>(null);
   const [themePref, setThemePref] = useState<ThemeMode>("auto");
   const [systemDark, setSystemDark] = useState(false);
   const [overduePredictions, setOverduePredictions] = useState(0);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  /*
+   * ids con los que el usuario ya ha interactuado en esta sesión: si se marca
+   * leído (por scroll o clic) con "solo no leídos" activo, la tarjeta NO
+   * desaparece delante de sus ojos; se atenúa y se queda.
+   */
+  const [interacted, setInteracted] = useState<Set<number>>(new Set());
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -174,6 +236,16 @@ export default function DashboardPage() {
       .then((j) => {
         const dueToday = j?.pending?.filter((p: { reviewDate: string }) => p.reviewDate && p.reviewDate <= j.todayISO)?.length ?? 0;
         setOverduePredictions(dueToday);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Movimientos del briefing diario (ACH) para lo más alto de la portada
+  useEffect(() => {
+    fetch("/api/brief")
+      .then((r) => r.json())
+      .then((j) => {
+        if (j?.brief) setBrief({ briefDate: j.brief.briefDate, headline: j.brief.headline, overview: j.brief.overview, items: j.brief.items ?? [] });
       })
       .catch(() => {});
   }, []);
@@ -195,32 +267,68 @@ export default function DashboardPage() {
 
   useEffect(() => { loadDashboard(); }, [loadDashboard]);
 
-  // Optimistic toggleRead
-  async function toggleRead(analysisId: number) {
-    if (!data) return;
-    const prevData = data;
-    setData((current) => {
-      if (!current) return current;
-      const item = current.rows.find((r) => r.latestAnalysis.id === analysisId);
-      const currentlyRead = item?.latestAnalysis.read ?? false;
+  /*
+   * Ref con el estado actual: markRead necesita saber si la fila ya estaba
+   * leída ANTES de actualizar. (Comprobar un flag dentro del updater de
+   * setData no vale: React 18 ejecuta los updaters de forma diferida.)
+   */
+  const dataRef = useRef<DashboardData | null>(null);
+  useEffect(() => { dataRef.current = data; }, [data]);
+
+  /*
+   * markRead — optimistic update del estado leído/no leído.
+   * Se usa tanto con el botón manual como con el auto-read al hacer scroll
+   * o al expandir una tarjeta. Si el PATCH falla, se revierte.
+   */
+  const markRead = useCallback(async (analysisId: number, read: boolean) => {
+    const current = dataRef.current;
+    const row = current?.rows.find((r) => r.latestAnalysis.id === analysisId);
+    if (!row || row.latestAnalysis.read === read) return;
+
+    setData((prev) => {
+      if (!prev) return prev;
       return {
-        ...current,
-        unreadCount: Math.max(0, current.unreadCount + (currentlyRead ? 1 : -1)),
-        rows: current.rows.map((row) =>
-          row.latestAnalysis.id === analysisId
-            ? { ...row, latestAnalysis: { ...row.latestAnalysis, read: !currentlyRead } }
-            : row
+        ...prev,
+        unreadCount: Math.max(0, prev.unreadCount + (read ? -1 : 1)),
+        rows: prev.rows.map((r) =>
+          r.latestAnalysis.id === analysisId ? { ...r, latestAnalysis: { ...r.latestAnalysis, read } } : r
         ),
       };
     });
+    setInteracted((prev) => {
+      if (prev.has(analysisId)) return prev;
+      const next = new Set(prev);
+      next.add(analysisId);
+      return next;
+    });
     try {
-      const item = prevData.rows.find((r) => r.latestAnalysis.id === analysisId);
-      const newRead = !item?.latestAnalysis.read;
-      const res = await fetch(`/api/analyses/${analysisId}/read`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ read: newRead }) });
+      const res = await fetch(`/api/analyses/${analysisId}/read`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ read }),
+      });
       if (!res.ok) throw new Error("PATCH failed");
     } catch {
-      setData(prevData);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              unreadCount: Math.max(0, prev.unreadCount + (read ? 1 : -1)),
+              rows: prev.rows.map((r) =>
+                r.latestAnalysis.id === analysisId ? { ...r, latestAnalysis: { ...r.latestAnalysis, read: !read } } : r
+              ),
+            }
+          : prev
+      );
     }
+  }, []);
+
+  // Expandir una tarjeta cuenta como leerla (clic explícito).
+  function handleToggleExpand(row: DashboardRow) {
+    const id = row.latestAnalysis.id;
+    const opening = expandedId !== id;
+    setExpandedId(opening ? id : null);
+    if (opening) void markRead(id, true);
   }
 
   if (loading) {
@@ -240,16 +348,32 @@ export default function DashboardPage() {
     );
   }
 
-  let rows = showUnreadOnly ? data.rows.filter((r) => !r.latestAnalysis.read) : data.rows;
+  // --- Filtro: solo no leídos (por defecto) + fuente. Las tarjetas ya tocadas se quedan.
+  let rows = data.rows.filter((r) => !onlyUnread || !r.latestAnalysis.read || interacted.has(r.latestAnalysis.id));
   if (activeSource) {
     rows = rows.filter((r) => r.perspectiveCoverage.perspectives.some((p) => p.bias === activeSource));
   }
 
-  const lead = rows[0];
-  const mainCards = rows.slice(1, 6);
-  const railCards = rows.slice(6);
-  const empty = rows.length === 0;
+  const todayRows = rows.filter(isFreshRow);
+  const otherRows = rows.filter((r) => !isFreshRow(r));
+  const lead = todayRows[0] ?? null;
+  const secondary = todayRows.slice(1, 5);
+  const remaining = [...todayRows.slice(5), ...otherRows];
+
+  // Agrupar "Seguimiento" por dominio principal (primer dominio del teatro)
+  const groupMap = new Map<string, DashboardRow[]>();
+  for (const r of remaining) {
+    const dom = r.thread.domains?.[0] ?? "otros";
+    if (!groupMap.has(dom)) groupMap.set(dom, []);
+    groupMap.get(dom)!.push(r);
+  }
+  const groups = [...groupMap.entries()]
+    .map(([domain, list]) => ({ domain, rows: list }))
+    .sort((a, b) => b.rows.length - a.rows.length);
+
   const deviationCount = rows.filter((r) => hasDeviation(r.latestAnalysis.deviation)).length;
+  const allRead = data.unreadCount === 0;
+  const empty = rows.length === 0;
 
   const allBiases = Object.keys(BIAS_INFO) as BiasValue[];
   const legendItems = allBiases.map((bias) => {
@@ -260,7 +384,7 @@ export default function DashboardPage() {
     return { bias, name: info.label, color: info.color, total, isActive: activeSource === bias };
   });
 
-  const clearSource = () => setActiveSource(null);
+  const todayCount = data.rows.filter(isFreshRow).length;
 
   return (
     <>
@@ -283,7 +407,7 @@ export default function DashboardPage() {
             fontSize: 10, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--muted)",
           }}>
             <span>Briefing diario de inteligencia</span>
-            <span style={{ letterSpacing: ".16em", color: "var(--faint)" }}>Vol. VII · Ed. 194</span>
+            <span style={{ letterSpacing: ".16em", color: "var(--faint)" }}>Vol. VII · Ed. {Math.floor((Date.now() - new Date(new Date().getFullYear(), 0, 0).getTime()) / 86400000)}</span>
             <span style={{ color: "var(--alarm)", display: "inline-flex", alignItems: "center", gap: 7 }}>
               <span style={{ width: 6, height: 6, background: "var(--alarm)", transform: "rotate(45deg)" }}></span>
               Evaluación reservada
@@ -310,15 +434,22 @@ export default function DashboardPage() {
         {/* Barra de filtros */}
         <div className="max-w-[1220px] mx-auto pt-4 px-4 md:px-[44px]">
           <div className="flex items-center gap-[14px] flex-wrap pb-[15px]" style={{ borderBottom: "1px solid var(--line)" }}>
-            <span style={{ width: 1, height: 20, background: "var(--line)" }}></span>
-            <button onClick={() => setShowUnreadOnly(!showUnreadOnly)} className={ibmPlexMono.className} style={{
+            <button onClick={() => setOnlyUnread(!onlyUnread)} className={ibmPlexMono.className} style={{
               display: "inline-flex", alignItems: "center", gap: 7, fontSize: 9.5, letterSpacing: ".16em",
               textTransform: "uppercase", border: "none", cursor: "pointer", borderRadius: 3, padding: "5px 12px", fontWeight: 500,
-              background: showUnreadOnly ? "var(--line-strong)" : "transparent",
-              color: showUnreadOnly ? "var(--unread)" : "var(--muted)",
+              background: onlyUnread ? "var(--line-strong)" : "transparent",
+              color: onlyUnread ? "var(--unread)" : "var(--muted)",
             }}>
               <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--unread)", flex: "none" }}></span>
               Solo no leídos
+            </button>
+            <button onClick={() => setOnlyUnread(!onlyUnread)} className={ibmPlexMono.className} style={{
+              fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", border: "1px solid var(--line)",
+              cursor: "pointer", borderRadius: 3, padding: "4px 10px", fontWeight: 500,
+              background: !onlyUnread ? "var(--line-strong)" : "transparent",
+              color: !onlyUnread ? "var(--fg-strong)" : "var(--muted)",
+            }}>
+              Todos ({data.rows.length})
             </button>
             <span style={{ width: 1, height: 20, background: "var(--line)" }}></span>
             <span className={ibmPlexMono.className} style={{ fontSize: 9.5, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--faint)" }}>Fuentes</span>
@@ -334,7 +465,7 @@ export default function DashboardPage() {
               </button>
             ))}
             {activeSource && (
-              <button onClick={clearSource} className={ibmPlexMono.className} style={{
+              <button onClick={() => setActiveSource(null)} className={ibmPlexMono.className} style={{
                 background: "none", border: "none", cursor: "pointer", fontSize: 10, letterSpacing: ".1em",
                 textTransform: "uppercase", color: "var(--alarm)", padding: "4px 6px",
               }}>✕ quitar filtro</button>
@@ -346,54 +477,133 @@ export default function DashboardPage() {
         <main className="max-w-[1220px] mx-auto px-4 md:px-[44px] pb-[90px]">
           {overduePredictions > 0 && (
             <div className={`${ibmPlexMono.className} flex items-center justify-between gap-3 flex-wrap`} style={{
-              padding: "10px 16px", marginBottom: 18, fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase",
+              padding: "10px 16px", marginTop: 16, fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase",
               color: "var(--alarm)", background: "var(--alarm-soft)", borderLeft: "2px solid var(--alarm)", borderRadius: 2,
             }}>
               <span>⚠ {overduePredictions} predicción{overduePredictions > 1 ? "es" : ""} vencida{overduePredictions > 1 ? "s" : ""} sin evaluar</span>
               <Link href="/predicciones" style={{ color: "var(--alarm)", fontWeight: 600 }}>Evaluar →</Link>
             </div>
           )}
-          {!empty && lead ? (
-            <LeadCard row={lead} onNavigate={() => router.push(`/dashboard/${lead.thread.id}`)} onToggleRead={() => toggleRead(lead.latestAnalysis.id)} />
-          ) : (
-            <div className={ibmPlexMono.className} style={{ padding: "70px 0", textAlign: "center", fontSize: 12, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>
-              Sin análisis para el filtro activo
+
+          {/* Índice compacto */}
+          <div className={`${ibmPlexMono.className} flex items-center gap-4 flex-wrap`} style={{ padding: "12px 0 2px", fontSize: 10, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--muted)" }}>
+            <span><b style={{ color: "var(--fg-strong)", fontSize: 13 }}>{data.rows.length}</b> señales</span>
+            <span style={{ color: "var(--alarm)" }}>▲ <b style={{ fontSize: 13 }}>{deviationCount}</b> desviaciones</span>
+            <span style={{ color: "var(--unread)" }}>● <b style={{ fontSize: 13 }}>{data.unreadCount}</b> sin leer</span>
+            <span style={{ color: "var(--faint)" }}>{todayCount} con análisis en 24 h</span>
+          </div>
+
+          {/* Movimientos del briefing diario (ACH) */}
+          {brief && brief.items.length > 0 && (
+            <section style={{ marginTop: 18, borderTop: "2px solid var(--rule)", paddingTop: 14 }}>
+              <div className="flex justify-between items-baseline gap-3 flex-wrap">
+                <span className={`${ibmPlexMono.className}`} style={{ fontSize: 10, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--unread)", fontWeight: 600 }}>
+                  ◆ Briefing del {formatBriefDate(brief.briefDate)}
+                </span>
+                <Link href="/hoy" className={`${ibmPlexMono.className}`} style={{ fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--muted)" }}>
+                  Ver briefing completo →
+                </Link>
+              </div>
+              <h2 className="font-semibold" style={{ margin: "10px 0 0", fontSize: "clamp(19px, 2.2vw, 25px)", lineHeight: 1.28, color: "var(--fg-strong)", maxWidth: "56ch", textWrap: "pretty" }}>
+                {brief.headline}
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3" style={{ marginTop: 14 }}>
+                {brief.items.slice(0, 3).map((it, i) => (
+                  <div key={i} style={{ borderLeft: "2px solid var(--line-strong)", paddingLeft: 12 }}>
+                    <div style={{ fontSize: 15.5, lineHeight: 1.38, fontWeight: 600, color: "var(--fg)", textWrap: "pretty" }}>{it.title}</div>
+                    {it.threadId !== null && (
+                      <Link href={`/dashboard/${it.threadId}`} className={`${ibmPlexMono.className}`} style={{ display: "inline-block", marginTop: 5, fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--unread)" }}>
+                        Ver teatro →
+                      </Link>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Al día / vacío */}
+          {empty && (
+            <div style={{ padding: "56px 0 30px", textAlign: "center" }}>
+              {onlyUnread && allRead ? (
+                <>
+                  <p className={`${playfair.className}`} style={{ margin: 0, fontSize: 26, color: "var(--fg-strong)", fontWeight: 600 }}>Estás al día</p>
+                  <p className={`${ibmPlexMono.className}`} style={{ margin: "10px 0 0", fontSize: 10.5, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>
+                    No queda ningún análisis sin leer · <button onClick={() => setOnlyUnread(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--unread)", font: "inherit", letterSpacing: "inherit", textTransform: "inherit", textDecoration: "underline", padding: 0 }}>ver los leídos ({data.rows.length})</button>
+                  </p>
+                </>
+              ) : (
+                <p className={`${ibmPlexMono.className}`} style={{ margin: 0, fontSize: 11, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>
+                  {onlyUnread ? `Estás al día · ${data.rows.length} leídos` : "Sin análisis para el filtro activo"}
+                </p>
+              )}
             </div>
           )}
 
-          <div className="flex flex-wrap lg:flex-nowrap gap-0 lg:gap-[52px] items-start pt-[6px]">
-            <section className="flex-[2.6_1_440px] min-w-0">
-              <div className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".22em", textTransform: "uppercase", color: "var(--faint)", padding: "22px 0 4px" }}>Análisis</div>
-              {mainCards.map((row) => (
-                <MainCard key={row.latestAnalysis.id} row={row} onNavigate={() => router.push(`/dashboard/${row.thread.id}`)} onToggleRead={() => toggleRead(row.latestAnalysis.id)} />
-              ))}
-              {mainCards.length === 0 && lead && (
-                <div className={ibmPlexMono.className} style={{ padding: "18px 0", fontSize: 11, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>Sin más teatros</div>
+          {/* ZONA HOY */}
+          {!empty && todayRows.length > 0 && (
+            <section style={{ marginTop: 30 }}>
+              <ZoneHeader title="Hoy" subtitle={`${todayRows.length} ${todayRows.length === 1 ? "teatro" : "teatros"} con análisis en las últimas 24 h`} />
+              {lead && (
+                <FeedCard
+                  row={lead}
+                  variant="lead"
+                  expanded={expandedId === lead.latestAnalysis.id}
+                  onToggle={() => handleToggleExpand(lead)}
+                  onToggleRead={() => markRead(lead.latestAnalysis.id, !lead.latestAnalysis.read)}
+                  onAutoRead={() => markRead(lead.latestAnalysis.id, true)}
+                  autoRead={false}
+                />
               )}
+              {secondary.map((row) => (
+                <FeedCard
+                  key={row.latestAnalysis.id}
+                  row={row}
+                  variant="list"
+                  expanded={expandedId === row.latestAnalysis.id}
+                  onToggle={() => handleToggleExpand(row)}
+                  onToggleRead={() => markRead(row.latestAnalysis.id, !row.latestAnalysis.read)}
+                  onAutoRead={() => markRead(row.latestAnalysis.id, true)}
+                  autoRead
+                />
+              ))}
             </section>
+          )}
 
-            <aside className="flex-[1_1_270px] min-w-0 mt-4 lg:mt-0">
-              <div style={{ borderTop: "2px solid var(--rule)", marginTop: 22, paddingTop: 14 }}>
-                <div className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".22em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 12 }}>Índice del briefing</div>
-                <div className="flex border rounded-sm overflow-hidden" style={{ borderColor: "var(--line)" }}>
-                  <IndexBox label="Señales" value={data.rows.length} color="var(--fg-strong)" />
-                  <IndexBox label="Desviac." value={deviationCount} color="var(--alarm)" />
-                  <IndexBox label="Sin leer" value={data.unreadCount} color="var(--unread)" last />
-                </div>
-              </div>
-              <div style={{ marginTop: 26 }}>
-                <div className={`${ibmPlexMono.className} flex items-center gap-2 pb-[10px]`} style={{ fontSize: 10, letterSpacing: ".22em", textTransform: "uppercase", color: "var(--faint)", borderBottom: "1px solid var(--line-strong)" }}>
-                  <span style={{ width: 6, height: 6, background: "var(--unread)", borderRadius: "50%" }}></span>Radar de señales
-                </div>
-                {railCards.map((row) => (
-                  <RailCard key={row.latestAnalysis.id} row={row} onNavigate={() => router.push(`/dashboard/${row.thread.id}`)} onToggleRead={() => toggleRead(row.latestAnalysis.id)} />
-                ))}
-                {railCards.length === 0 && (
-                  <div className={ibmPlexMono.className} style={{ padding: "22px 0", fontSize: 11, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)" }}>Sin señales secundarias</div>
-                )}
-              </div>
-            </aside>
-          </div>
+          {/* ZONA SEGUIMIENTO — por dominio, colapsable */}
+          {!empty && groups.length > 0 && (
+            <section style={{ marginTop: 44 }}>
+              <ZoneHeader title="Seguimiento" subtitle={`${remaining.length} teatros sin novedad en 24 h · agrupados por dominio`} />
+              {groups.map((g) => {
+                const open = !!openGroups[g.domain];
+                return (
+                  <div key={g.domain} style={{ borderTop: "1px solid var(--line)" }}>
+                    <button
+                      onClick={() => setOpenGroups((prev) => ({ ...prev, [g.domain]: !prev[g.domain] }))}
+                      aria-expanded={open}
+                      className={`${ibmPlexMono.className} w-full flex items-center justify-between gap-3`}
+                      style={{ background: "transparent", border: "none", cursor: "pointer", padding: "13px 2px", color: "var(--muted)", fontSize: 10.5, letterSpacing: ".16em", textTransform: "uppercase" }}
+                    >
+                      <span style={{ color: "var(--fg-strong)", fontWeight: 600 }}>{DOMAIN_LABELS[g.domain] ?? g.domain.replace(/_/g, " ")}</span>
+                      <span style={{ color: "var(--faint)" }}>{g.rows.length} {open ? "▴" : "▾"}</span>
+                    </button>
+                    {open && g.rows.map((row) => (
+                      <FeedCard
+                        key={row.latestAnalysis.id}
+                        row={row}
+                        variant="list"
+                        expanded={expandedId === row.latestAnalysis.id}
+                        onToggle={() => handleToggleExpand(row)}
+                        onToggleRead={() => markRead(row.latestAnalysis.id, !row.latestAnalysis.read)}
+                        onAutoRead={() => markRead(row.latestAnalysis.id, true)}
+                        autoRead
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+            </section>
+          )}
 
           <footer className={`${ibmPlexMono.className} flex justify-between items-center flex-wrap gap-[10px]`} style={{
             marginTop: 40, paddingTop: 16, borderTop: "1px solid var(--line)", fontSize: 10, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)",
@@ -413,127 +623,151 @@ export default function DashboardPage() {
 
 // --- Subcomponentes ---
 
-function IndexBox({ label, value, color, last }: { label: string; value: number; color: string; last?: boolean }) {
+function ZoneHeader({ title, subtitle }: { title: string; subtitle: string }) {
   return (
-    <div className="flex-1 text-center py-3 px-4" style={{ borderRight: last ? "none" : "1px solid var(--line)" }}>
-      <div className={ibmPlexMono.className} style={{ fontSize: 24, fontWeight: 600, color }}>{value}</div>
-      <div className={ibmPlexMono.className} style={{ fontSize: "8.5px", letterSpacing: ".14em", textTransform: "uppercase", color: "var(--muted)", marginTop: 3 }}>{label}</div>
+    <div className="flex items-center gap-[14px] flex-wrap" style={{ marginBottom: 6 }}>
+      <span className={`${ibmPlexMono.className}`} style={{ fontSize: 11, letterSpacing: ".24em", textTransform: "uppercase", color: "var(--fg-strong)", fontWeight: 600 }}>{title}</span>
+      <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--faint)" }}>{subtitle}</span>
+      <span style={{ flex: 1, height: 1, background: "var(--line)" }}></span>
     </div>
   );
 }
 
-// --- Lead Card (portada — clic navega a detalle) ---
+// --- Tarjeta de feed: titular expandible + auto-read al hacer scroll ---
 
-function LeadCard({ row, onNavigate, onToggleRead }: { row: DashboardRow; onNavigate: () => void; onToggleRead: () => void }) {
+function FeedCard({
+  row,
+  variant,
+  expanded,
+  onToggle,
+  onToggleRead,
+  onAutoRead,
+  autoRead,
+}: {
+  row: DashboardRow;
+  variant: "lead" | "list";
+  expanded: boolean;
+  onToggle: () => void;
+  onToggleRead: () => void;
+  onAutoRead: () => void;
+  autoRead: boolean;
+}) {
   const a = row.latestAnalysis;
   const dev = hasDeviation(a.deviation);
   const read = a.read;
+  const isLead = variant === "lead";
+  const ref = useRef<HTMLElement | null>(null);
+  const autoReadRef = useRef(onAutoRead);
+  autoReadRef.current = onAutoRead;
+
+  /*
+   * SCROLL = LEÍDO: si la tarjeta entra al ≥60 % del viewport y permanece
+   * así 1,5 s con la pestaña visible → marca leído en background.
+   */
+  useEffect(() => {
+    if (!autoRead || read) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clear = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const obs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            if (timer === null) {
+              timer = setTimeout(() => {
+                timer = null;
+                if (document.visibilityState === "visible") autoReadRef.current();
+              }, 1500);
+            }
+          } else {
+            clear();
+          }
+        }
+      },
+      { threshold: [0, 0.6] }
+    );
+    obs.observe(el);
+    return () => {
+      obs.disconnect();
+      clear();
+    };
+  }, [autoRead, read]);
+
   const badges = row.perspectiveCoverage.perspectives.map((p) => {
     const info = BIAS_INFO[p.bias] ?? BIAS_INFO.other;
     return { name: info.label, color: info.color, count: p.count, bias: p.bias };
   });
+  const maxBadges = isLead ? 6 : 3;
+  const summaryParagraphs = a.summary.split("\n").map((p) => p.trim()).filter(Boolean).slice(0, 3);
 
   return (
-    <article style={{ padding: "34px 0 32px", borderBottom: "1px solid var(--line)", position: "relative" }}>
-      <div style={{ position: "absolute", top: 34, left: -44, width: 3, height: 36, background: "var(--alarm)" }} className="hidden md:block"></div>
-      <div style={{ opacity: read ? 0.5 : 1 }}>
-        <div onClick={onNavigate} style={{ cursor: "pointer" }}>
-          <div className={`${ibmPlexMono.className} flex items-center gap-3`} style={{ fontSize: 11, letterSpacing: ".15em", textTransform: "uppercase", color: "var(--muted)", marginBottom: 14 }}>
-            <span style={{ color: "var(--alarm)", fontWeight: 600 }}>Portada</span>
-            <span style={{ width: 14, height: 1, background: "var(--line-strong)" }}></span>
-            <span className="truncate">{row.thread.title}</span>
-            {dev && <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--alarm)", letterSpacing: ".14em", flex: "none" }}>▲ Desviación</span>}
-            {!read && <span className="ml-auto w-2 h-2 rounded-full flex-none" style={{ background: "var(--unread)", animation: "bgPulse 2.4s ease-in-out infinite" }}></span>}
-            {read && <span className="ml-auto flex-none" style={{ letterSpacing: ".16em", color: "var(--faint)" }}>Leído</span>}
-          </div>
+    <article
+      ref={ref}
+      style={{
+        borderTop: isLead ? "none" : "1px solid var(--line)",
+        borderBottom: isLead ? "1px solid var(--line)" : "none",
+        padding: isLead ? "22px 0 26px" : "18px 0",
+        transition: "opacity .3s",
+      }}
+    >
+      <div style={{ opacity: read ? 0.55 : 1 }}>
+        {/* Cabecera: teatro · desviación · hora · estado */}
+        <div className={`${ibmPlexMono.className} flex items-center gap-x-[10px] gap-y-1 flex-wrap`} style={{ fontSize: isLead ? 10.5 : 10, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--muted)", marginBottom: isLead ? 12 : 8 }}>
+          {isLead && <span style={{ color: "var(--unread)", fontWeight: 600 }}>Portada</span>}
+          <span className="truncate" style={{ maxWidth: "70vw" }}>{row.thread.title}</span>
+          {dev && <span style={{ color: "var(--alarm)", fontWeight: 600, flex: "none" }}>▲ Desviación</span>}
+          <span className="ml-auto flex items-center gap-2 flex-none" style={{ color: "var(--faint)", whiteSpace: "nowrap" }}>
+            {formatTimeShort(a.analysisDate)}
+            {!read
+              ? <span style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--unread)", display: "inline-block", animation: isLead ? "bgPulse 2.4s ease-in-out infinite" : undefined }} />
+              : <span style={{ letterSpacing: ".14em" }}>Leído</span>}
+          </span>
+        </div>
+
+        {/* Titular (clic = expandir/contraer) */}
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          style={{ background: "transparent", border: "none", padding: 0, textAlign: "left", cursor: "pointer", width: "100%", display: "block", color: "inherit", font: "inherit" }}
+        >
           <div className="flex items-start justify-between gap-4">
-            <h2 className="font-semibold leading-[1.28] tracking-[-.006em] max-w-[24ch] flex-1 min-w-0" style={{
-              margin: 0, fontSize: "clamp(25px, 3.1vw, 33px)", color: "var(--fg-strong)", textWrap: "pretty",
-            }}>{a.verdict}</h2>
+            <h3
+              className="font-semibold tracking-[-.004em] flex-1 min-w-0"
+              style={{
+                margin: 0,
+                fontSize: isLead ? "clamp(23px, 3vw, 32px)" : 19.5,
+                lineHeight: isLead ? 1.25 : 1.34,
+                color: "var(--fg-strong)",
+                textWrap: "pretty",
+                ...(expanded ? {} : clampStyle(isLead ? 4 : 3)),
+              }}
+            >
+              {a.verdict}
+            </h3>
             {row.heroImage && (
               <img
                 src={row.heroImage}
                 alt=""
                 loading="lazy"
                 onError={(e) => { e.currentTarget.style.display = "none"; }}
-                className="w-24 h-16 md:w-32 md:h-20 object-cover rounded-sm flex-none mt-1"
+                className={isLead ? "w-24 h-16 md:w-32 md:h-20 object-cover rounded-sm flex-none mt-1" : "w-16 h-11 object-cover rounded-sm flex-none mt-0.5"}
                 style={{ border: "1px solid var(--line)" }}
               />
             )}
           </div>
-        </div>
+        </button>
 
-        {/* Footer: badges + toggle read + hora */}
-        <div className="flex justify-between items-end gap-[18px] mt-5 flex-wrap">
-          <div className="flex flex-wrap gap-[6px]">
-            {badges.map((b) => (
-              <span key={b.bias} className={`${ibmPlexMono.className} inline-flex items-center gap-[6px] px-2 py-[3px] border rounded-sm whitespace-nowrap`} style={{
-                fontSize: 10, fontWeight: 500, letterSpacing: ".09em", textTransform: "uppercase", color: "var(--chip-fg)",
-                borderColor: `${b.color} / .35`, background: `${b.color} / .12`,
-              }}>
-                <span style={{ width: 6, height: 6, background: b.color, borderRadius: 1, flex: "none" }}></span>
-                {b.name}<span style={{ color: b.color, fontWeight: 600 }}>{b.count}</span>
-              </span>
-            ))}
-            {row.newArticlesToday > 0 && (
-              <span className={ibmPlexMono.className} style={{ display: "inline-flex", alignItems: "center", padding: "3px 8px", borderRadius: 2, fontSize: 10, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--unread)", background: "var(--line-strong)" }}>+{row.newArticlesToday} hoy</span>
-            )}
-          </div>
-          <div className="flex items-center gap-3">
-            <button onClick={(e) => { e.stopPropagation(); onToggleRead(); }} className={ibmPlexMono.className} style={{
-              fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", cursor: "pointer",
-              border: `1px solid ${read ? "var(--line)" : "var(--unread)"}`, borderRadius: 3, padding: "3px 10px",
-              background: "transparent", color: read ? "var(--muted)" : "var(--unread)",
-            }}>{read ? "Leído" : "Marcar leído"}</button>
-            <span className={ibmPlexMono.className} style={{ fontSize: 11, letterSpacing: ".06em", color: "var(--muted)", whiteSpace: "nowrap" }}>{formatTimeShort(a.analysisDate)}</span>
-          </div>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-// --- Main Card (columna "Análisis" — clic navega a detalle) ---
-
-function MainCard({ row, onNavigate, onToggleRead }: { row: DashboardRow; onNavigate: () => void; onToggleRead: () => void }) {
-  const a = row.latestAnalysis;
-  const dev = hasDeviation(a.deviation);
-  const read = a.read;
-  const badges = row.perspectiveCoverage.perspectives.map((p) => {
-    const info = BIAS_INFO[p.bias] ?? BIAS_INFO.other;
-    return { name: info.label, color: info.color, count: p.count, bias: p.bias };
-  });
-
-  return (
-    <article style={{ borderTop: "1px solid var(--line)", padding: "22px 0" }}>
-      <div style={{ opacity: read ? 0.5 : 1 }}>
-        <div onClick={onNavigate} style={{ cursor: "pointer" }}>
-          <div className={`${ibmPlexMono.className} flex items-center gap-[10px]`} style={{ fontSize: 10, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--muted)", marginBottom: 10 }}>
-            <span className="truncate">{row.thread.title}</span>
-            {dev && <span style={{ color: "var(--alarm)", flex: "none" }}>▲</span>}
-            {!read && <span className="ml-auto w-[7px] h-[7px] rounded-full flex-none" style={{ background: "var(--unread)", animation: "bgPulse 2.4s ease-in-out infinite" }}></span>}
-            {read && <span className="ml-auto flex-none" style={{ letterSpacing: ".16em", color: "var(--faint)" }}>Leído</span>}
-          </div>
-          <div className="flex items-start justify-between gap-3">
-            <h3 className="font-semibold leading-[1.32] tracking-[-.004em] flex-1 min-w-0" style={{
-              margin: 0, fontSize: 22, color: "var(--fg-strong)", textWrap: "pretty",
-            }}>{a.verdict}</h3>
-            {row.heroImage && (
-              <img
-                src={row.heroImage}
-                alt=""
-                loading="lazy"
-                onError={(e) => { e.currentTarget.style.display = "none"; }}
-                className="w-16 h-11 object-cover rounded-sm flex-none mt-0.5"
-                style={{ border: "1px solid var(--line)" }}
-              />
-            )}
-          </div>
-        </div>
-
-        <div className="flex justify-between items-end gap-[14px] mt-[14px] flex-wrap">
+        {/* Chips + acciones */}
+        <div className="flex justify-between items-center gap-[12px] mt-[12px] flex-wrap">
           <div className="flex flex-wrap gap-[5px]">
-            {badges.slice(0, 3).map((b) => (
+            {badges.slice(0, maxBadges).map((b) => (
               <span key={b.bias} className={`${ibmPlexMono.className} inline-flex items-center gap-[5px] px-[7px] py-[2px] border rounded-sm whitespace-nowrap`} style={{
                 fontSize: 9.5, fontWeight: 500, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--chip-fg)",
                 borderColor: `${b.color} / .3`, background: `${b.color} / .1`,
@@ -542,9 +776,11 @@ function MainCard({ row, onNavigate, onToggleRead }: { row: DashboardRow; onNavi
                 {b.name}<span style={{ color: b.color, fontWeight: 600 }}>{b.count}</span>
               </span>
             ))}
-            {badges.length > 3 && <span className={ibmPlexMono.className} style={{ fontSize: 9, color: "var(--faint)", alignSelf: "center" }}>+{badges.length - 3}</span>}
+            {badges.length > maxBadges && <span className={ibmPlexMono.className} style={{ fontSize: 9, color: "var(--faint)", alignSelf: "center" }}>+{badges.length - maxBadges}</span>}
             {row.newArticlesToday > 0 && (
-              <span className={ibmPlexMono.className} style={{ display: "inline-flex", alignItems: "center", padding: "2px 7px", borderRadius: 2, fontSize: 9.5, letterSpacing: ".07em", textTransform: "uppercase", color: "var(--unread)", background: "var(--line-strong)" }}>+{row.newArticlesToday} hoy</span>
+              <span className={ibmPlexMono.className} style={{ display: "inline-flex", alignItems: "center", padding: "2px 7px", borderRadius: 2, fontSize: 9.5, letterSpacing: ".07em", textTransform: "uppercase", color: "var(--unread)", background: "var(--line-strong)" }}>
+                +{row.newArticlesToday} hoy
+              </span>
             )}
           </div>
           <div className="flex items-center gap-3">
@@ -553,75 +789,45 @@ function MainCard({ row, onNavigate, onToggleRead }: { row: DashboardRow; onNavi
               border: `1px solid ${read ? "var(--line)" : "var(--unread)"}`, borderRadius: 3, padding: "2px 8px",
               background: "transparent", color: read ? "var(--muted)" : "var(--unread)",
             }}>{read ? "Leído" : "Marcar leído"}</button>
-            <span className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".05em", color: "var(--muted)", whiteSpace: "nowrap" }}>{formatTimeShort(a.analysisDate)}</span>
+            <button onClick={onToggle} className={ibmPlexMono.className} style={{
+              fontSize: 9.5, letterSpacing: ".08em", textTransform: "uppercase", cursor: "pointer",
+              border: "1px solid var(--line)", borderRadius: 3, padding: "2px 8px",
+              background: "transparent", color: "var(--muted)",
+            }}>{expanded ? "▴ Contraer" : "▾ Resumen"}</button>
           </div>
         </div>
-      </div>
-    </article>
-  );
-}
 
-// --- Rail Card (sidebar — clic navega a detalle) ---
-
-function RailCard({ row, onNavigate, onToggleRead }: { row: DashboardRow; onNavigate: () => void; onToggleRead: () => void }) {
-  const a = row.latestAnalysis;
-  const dev = hasDeviation(a.deviation);
-  const read = a.read;
-  const badges = row.perspectiveCoverage.perspectives.slice(0, 3).map((p) => {
-    const info = BIAS_INFO[p.bias] ?? BIAS_INFO.other;
-    return { name: info.label, color: info.color, count: p.count, bias: p.bias };
-  });
-  const moreBadges = row.perspectiveCoverage.perspectives.length - 3;
-
-  return (
-    <article style={{ borderBottom: "1px solid var(--line)", padding: "15px 0" }}>
-      <div style={{ opacity: read ? 0.5 : 1 }}>
-        <div onClick={onNavigate} style={{ cursor: "pointer" }}>
-          <div className={`${ibmPlexMono.className} flex items-center gap-2`} style={{ fontSize: 9, letterSpacing: ".13em", textTransform: "uppercase", color: "var(--muted)", marginBottom: 7 }}>
-            <span className="truncate">{row.thread.title}</span>
-            {dev && <span style={{ color: "var(--alarm)", flex: "none" }}>▲</span>}
-            {!read && <span className="ml-auto w-[6px] h-[6px] rounded-full flex-none" style={{ background: "var(--unread)" }}></span>}
-            {read && <span className="ml-auto flex-none" style={{ letterSpacing: ".14em", color: "var(--faint)" }}>✓</span>}
-          </div>
-          <div className="flex items-start justify-between gap-3">
-            <h4 className="font-medium leading-[1.36] tracking-[-.002em] flex-1 min-w-0" style={{
-              margin: 0, fontSize: "15.5px", color: "var(--fg-strong)", textWrap: "pretty",
-            }}>{a.verdict}</h4>
-            {row.heroImage && (
-              <img
-                src={row.heroImage}
-                alt=""
-                loading="lazy"
-                onError={(e) => { e.currentTarget.style.display = "none"; }}
-                className="w-12 h-9 object-cover rounded-sm flex-none"
-                style={{ border: "1px solid var(--line)" }}
-              />
+        {/* Contenido expandido in-line */}
+        {expanded && (
+          <div style={{ marginTop: 16, borderTop: "1px dashed var(--line-strong)", paddingTop: 14 }}>
+            {dev && a.deviation && (
+              <div style={{ background: "var(--alarm-soft)", borderLeft: "3px solid var(--alarm)", padding: "10px 14px", marginBottom: 14 }}>
+                <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".16em", textTransform: "uppercase", color: "var(--alarm)", fontWeight: 600 }}>▲ Desviación detectada</div>
+                <p style={{ margin: "6px 0 0", fontSize: 14.5, lineHeight: 1.55, color: "var(--fg)", fontStyle: "italic" }}>{a.deviation}</p>
+              </div>
             )}
-          </div>
-        </div>
-
-        <div className="flex justify-between items-center gap-[10px] mt-[10px]">
-          <div className="flex flex-wrap gap-1">
-            {badges.map((b) => (
-              <span key={b.bias} className={`${ibmPlexMono.className} inline-flex items-center gap-1 px-[6px] py-[2px] border rounded-sm whitespace-nowrap`} style={{
-                fontSize: 9, fontWeight: 500, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--chip-fg)",
-                borderColor: `${b.color} / .25`, background: `${b.color} / .08`,
-              }}>
-                <span style={{ width: 5, height: 5, background: b.color, borderRadius: 1, flex: "none" }}></span>
-                {b.name}<span style={{ color: b.color, fontWeight: 600 }}>{b.count}</span>
-              </span>
+            {summaryParagraphs.map((p, i) => (
+              <p key={i} style={{ margin: "0 0 10px", fontSize: 15.5, lineHeight: 1.62, color: "var(--fg)", maxWidth: "70ch" }}>{p}</p>
             ))}
-            {moreBadges > 0 && <span className={ibmPlexMono.className} style={{ fontSize: 9, color: "var(--faint)", alignSelf: "center" }}>+{moreBadges}</span>}
+            {a.strategicIntent && (
+              <div style={{ margin: "12px 0 0", padding: "10px 14px", border: "1px solid var(--line)", borderLeft: "3px solid var(--unread)" }}>
+                <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9, letterSpacing: ".16em", textTransform: "uppercase", color: "var(--unread)", fontWeight: 600 }}>◆ Intención estratégica</div>
+                <p style={{ margin: "5px 0 0", fontSize: 14, lineHeight: 1.55, color: "var(--fg)" }}>{a.strategicIntent}</p>
+              </div>
+            )}
+            {a.predictionStatement && (
+              <div className={`${ibmPlexMono.className}`} style={{ marginTop: 12, fontSize: 10, letterSpacing: ".06em", color: "var(--muted)", lineHeight: 1.6 }}>
+                <span style={{ color: "var(--faint)", textTransform: "uppercase", letterSpacing: ".14em", marginRight: 8 }}>Predicción</span>
+                <span style={{ fontFamily: `${playfair.style.fontFamily}, Georgia, serif`, fontSize: 14.5, letterSpacing: 0, color: "var(--fg)" }}>{a.predictionStatement}</span>
+              </div>
+            )}
+            <div style={{ marginTop: 16 }}>
+              <Link href={`/dashboard/${row.thread.id}`} className={`${ibmPlexMono.className}`} style={{ fontSize: 10.5, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--unread)", fontWeight: 600 }}>
+                Leer análisis completo →
+              </Link>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button onClick={(e) => { e.stopPropagation(); onToggleRead(); }} className={ibmPlexMono.className} style={{
-              fontSize: 8.5, letterSpacing: ".06em", textTransform: "uppercase", cursor: "pointer",
-              border: `1px solid ${read ? "var(--line)" : "var(--unread)"}`, borderRadius: 3, padding: "1px 6px",
-              background: "transparent", color: read ? "var(--muted)" : "var(--unread)",
-            }}>{read ? "✓" : "Leer"}</button>
-            <span className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".04em", color: "var(--faint)", whiteSpace: "nowrap" }}>{formatTimeShort(a.analysisDate)}</span>
-          </div>
-        </div>
+        )}
       </div>
     </article>
   );

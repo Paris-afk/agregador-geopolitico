@@ -111,9 +111,15 @@ Concepto: **boletín de inteligencia serio**, no dashboard de SaaS.
 - Responsivo real: se consulta desde el móvil vía Tailscale
 - Navegación: `BRIEFING · TABLERO · PREDICCIONES · FUENTES`
 
-**Interacción:** el listado no expande contenido in-line; navega a una página
-dedicada. Marcar leído es *optimistic update* (estado local inmediato, PATCH en
-background, revertir si falla) — nunca recargar la página.
+**Interacción:** la portada es jerárquica — zona *Hoy* (análisis de las últimas
+24 h: 1 destacado + hasta 4 secundarios) y *Seguimiento* (resto, agrupado por
+dominio y colapsable) — con filtro «solo no leídos» por defecto. El titular es
+el veredicto; al pulsarlo se **expande in-line** (resumen + desviación +
+intención + predicción) con CTA a la página dedicada `/dashboard/[threadId]`.
+Hacer scroll de modo que el titular permanezca ≥60 % visible 1,5 s **cuenta
+como leído** (IntersectionObserver, pestaña visible); el destacado no se
+auto-marca hasta el clic. Marcar leído es *optimistic update* (estado local
+inmediato, PATCH en background, revertir si falla) — nunca recargar la página.
 
 ---
 

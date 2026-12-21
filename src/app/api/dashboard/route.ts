@@ -48,12 +48,22 @@ function hasDeviation(deviation: string | null): boolean {
 }
 
 type DashboardRow = {
-  thread: { id: number; title: string; description: string | null; state: string | null };
+  thread: { id: number; title: string; description: string | null; state: string | null; domains: string[]; countries: string[] };
   latestAnalysis: typeof analyses.$inferSelect;
   perspectiveCoverage: ReturnType<typeof getThreadPerspectiveCoverage>;
   newArticlesToday: number;
   heroImage: string | null;
 };
+
+function parseJsonList(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const p = JSON.parse(raw);
+    return Array.isArray(p) ? p.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 export async function GET() {
   /*
@@ -121,6 +131,8 @@ export async function GET() {
         title: thread.title,
         description: thread.description,
         state: thread.state,
+        domains: parseJsonList(thread.domains),
+        countries: parseJsonList(thread.countries),
       },
       latestAnalysis: latest,
       perspectiveCoverage: coverage,

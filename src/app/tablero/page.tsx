@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
+import type { CSSProperties } from "react";
 import Link from "next/link";
 import { IBM_Plex_Mono, Playfair_Display } from "next/font/google";
 import { geoNaturalEarth1, geoPath } from "d3-geo";
@@ -71,6 +72,13 @@ function themeCSS(effective: "light" | "dark"): string {
     }
   `;
 }
+
+const SELECT_STYLE: CSSProperties = {
+  fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase",
+  background: "var(--page-bg)", color: "var(--fg)",
+  border: "1px solid var(--line-strong)", borderRadius: 2, padding: "5px 8px",
+  fontFamily: "inherit", maxWidth: 260,
+};
 
 // Datos del mapa (topología decodificada una sola vez)
 const worldTopology = worldTopo as unknown as { objects: { countries: { type: string } } };
@@ -157,6 +165,64 @@ function abbrevTitle(title: string, max = 32): string {
   return cleaned.length > max ? cleaned.slice(0, max - 1) + "…" : cleaned;
 }
 
+// Clave de par no dirigido (para identificar aristas de forma estable).
+function edgeKey(a: number, b: number): string {
+  return a < b ? `${a}-${b}` : `${b}-${a}`;
+}
+
+function edgeEndpoint(v: number | NetworkNode): number {
+  return typeof v === "object" ? (v as NetworkNode).id : v;
+}
+
+/*
+ * shortestPath — BFS sobre la red (no dirigida). Devuelve los ids de la
+ * cadena de teatros entre `from` y `to` y las claves de las aristas que la
+ * forman. Es la "cadena de transmisión": si se mueve un teatro, por qué
+ * vínculos materiales llega el efecto al otro.
+ */
+function shortestPath(
+  net: NetworkData | null,
+  from: number,
+  to: number
+): { nodes: number[]; edges: Set<string> } | null {
+  if (!net || from === to) return null;
+  const adj = new Map<number, number[]>();
+  for (const e of net.edges) {
+    const s = edgeEndpoint(e.source);
+    const t = edgeEndpoint(e.target);
+    if (!adj.has(s)) adj.set(s, []);
+    if (!adj.has(t)) adj.set(t, []);
+    adj.get(s)!.push(t);
+    adj.get(t)!.push(s);
+  }
+  const prev = new Map<number, number>();
+  const seen = new Set<number>([from]);
+  const queue: number[] = [from];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur === to) break;
+    for (const nb of adj.get(cur) ?? []) {
+      if (!seen.has(nb)) {
+        seen.add(nb);
+        prev.set(nb, cur);
+        queue.push(nb);
+      }
+    }
+  }
+  if (!seen.has(to)) return null;
+  const path: number[] = [to];
+  let cur = to;
+  while (cur !== from) {
+    const p = prev.get(cur);
+    if (p === undefined) return null;
+    cur = p;
+    path.unshift(cur);
+  }
+  const edges = new Set<string>();
+  for (let i = 0; i < path.length - 1; i++) edges.add(edgeKey(path[i], path[i + 1]));
+  return { nodes: path, edges };
+}
+
 export default function TableroPage() {
   const [view, setView] = useState<"mapa" | "red">("mapa");
   const [themePref, setThemePref] = useState<ThemeMode>("auto");
@@ -168,6 +234,11 @@ export default function TableroPage() {
   const [selectedEdge, setSelectedEdge] = useState<{ source: number; target: number; linkType: string; strength: number; rationale: string; stable: boolean } | null>(null);
   const [hoveredNode, setHoveredNode] = useState<number | null>(null);
   const [hoveredCountry, setHoveredCountry] = useState<{ code: string; name: string; tension: number } | null>(null);
+  // Filtros y ruta del tablero de red (función: "¿qué contagia a qué?")
+  const [activeDomain, setActiveDomain] = useState<string | null>(null);
+  const [activeLinkType, setActiveLinkType] = useState<string | null>(null);
+  const [pathFrom, setPathFrom] = useState<number | null>(null);
+  const [pathTo, setPathTo] = useState<number | null>(null);
 
   // Tamaño real del contenedor del GRAFO (vía ResizeObserver). Solo el grafo
   // necesita medición; el mapa usa proyección fija (1000x520) y escala con
@@ -242,7 +313,14 @@ export default function TableroPage() {
   const graphLayout = useMemo(() => {
     if (view !== "red" || !net || net.nodes.length === 0) return null;
     const nodes = net.nodes.map((n) => ({ ...n }));
-    const edges = net.edges.map((e) => ({ ...e }));
+    /*
+     * DEFENSA: d3-force lanza "node not found" si una arista apunta a un
+     * nodo ausente. La API ya filtra, pero aquí se vuelve a comprobar.
+     */
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    const edges = net.edges
+      .filter((e) => nodeIds.has(edgeEndpoint(e.source)) && nodeIds.has(edgeEndpoint(e.target)))
+      .map((e) => ({ ...e }));
     const W = Math.max(400, vizSize.width);
     const H = Math.max(400, vizSize.height);
     const sim = forceSimulation(nodes as any)
@@ -265,8 +343,8 @@ export default function TableroPage() {
   const nodeDegree = useMemo(() => {
     const m = new Map<number, number>();
     for (const e of net?.edges ?? []) {
-      const s = typeof e.source === "object" ? (e.source as any).id : e.source;
-      const t = typeof e.target === "object" ? (e.target as any).id : e.target;
+      const s = edgeEndpoint(e.source);
+      const t = edgeEndpoint(e.target);
       m.set(s, (m.get(s) ?? 0) + 1);
       m.set(t, (m.get(t) ?? 0) + 1);
     }
@@ -275,6 +353,76 @@ export default function TableroPage() {
   const topNodes = [...(net?.nodes ?? [])]
     .sort((a, b) => (nodeDegree.get(b.id) ?? 0) - (nodeDegree.get(a.id) ?? 0) || (b.articleCount ?? 0) - (a.articleCount ?? 0))
     .slice(0, 5);
+
+  /* ---- Función del tablero de red: vecindario, ruta de transmisión y filtros ---- */
+
+  const nodeById = useMemo(() => new Map((net?.nodes ?? []).map((n) => [n.id, n])), [net]);
+
+  // Aristas válidas (ambos extremos existen). La API ya las filtra; defensa extra.
+  const validEdges = useMemo(() => {
+    if (!net) return [];
+    return net.edges.filter((e) => nodeById.has(edgeEndpoint(e.source)) && nodeById.has(edgeEndpoint(e.target)));
+  }, [net, nodeById]);
+
+  const domainOptions = useMemo(() => {
+    const present = new Set<string>();
+    for (const n of net?.nodes ?? []) for (const d of n.domains ?? []) present.add(d);
+    return [...present].sort();
+  }, [net]);
+
+  const linkTypeOptions = useMemo(() => {
+    const present = new Set<string>();
+    for (const e of validEdges) present.add(e.linkType);
+    return [...present].sort();
+  }, [validEdges]);
+
+  // Ruta más corta entre dos teatros (cadena de transmisión)
+  const pathResult = useMemo(() => {
+    if (pathFrom === null || pathTo === null || pathFrom === pathTo) return null;
+    return shortestPath(net, pathFrom, pathTo);
+  }, [net, pathFrom, pathTo]);
+  const pathMissing = pathFrom !== null && pathTo !== null && pathFrom !== pathTo && !pathResult;
+
+  // Vecindario del nodo enfocado (seleccionado o con hover): él + vecinos + aristas
+  const focusId: number | null = selectedNode?.id ?? hoveredNode;
+  const neighborhood = useMemo(() => {
+    if (focusId === null) return null;
+    const ids = new Set<number>([focusId]);
+    const ekeys = new Set<string>();
+    for (const e of validEdges) {
+      const s = edgeEndpoint(e.source);
+      const t = edgeEndpoint(e.target);
+      if (s === focusId || t === focusId) {
+        ids.add(s);
+        ids.add(t);
+        ekeys.add(edgeKey(s, t));
+      }
+    }
+    return { ids, ekeys };
+  }, [focusId, validEdges]);
+
+  const nodeVisible = (n: NetworkNode): boolean => {
+    if (pathResult) return pathResult.nodes.includes(n.id);
+    if (neighborhood) return neighborhood.ids.has(n.id);
+    if (activeDomain && !(n.domains ?? []).includes(activeDomain)) return false;
+    return true;
+  };
+
+  const edgeVisible = (e: { linkType: string; source: number | NetworkNode; target: number | NetworkNode }): boolean => {
+    const s = edgeEndpoint(e.source);
+    const t = edgeEndpoint(e.target);
+    if (pathResult) return pathResult.edges.has(edgeKey(s, t));
+    if (neighborhood) return neighborhood.ekeys.has(edgeKey(s, t));
+    if (activeDomain) {
+      const a = nodeById.get(s);
+      const b = nodeById.get(t);
+      return !!(a?.domains ?? []).includes(activeDomain) || !!(b?.domains ?? []).includes(activeDomain);
+    }
+    if (activeLinkType && e.linkType !== activeLinkType) return false;
+    return true;
+  };
+
+  const sortedNodes = [...(net?.nodes ?? [])].sort((a, b) => a.title.localeCompare(b.title, "es"));
 
   return (
     <>
@@ -297,6 +445,12 @@ export default function TableroPage() {
               ))}
             </div>
           </div>
+
+          <p className={`${ibmPlexMono.className}`} style={{ margin: "0 0 16px", fontSize: 10.5, letterSpacing: ".08em", color: "var(--muted)", lineHeight: 1.6 }}>
+            {view === "mapa"
+              ? "Mapa: dónde se concentra la tensión. Pulsa un país para ver sus teatros, su tensión máxima y sus desviaciones."
+              : "Red: si se mueve un teatro, ¿qué otros están expuestos y por qué cadena material? Pulsa un nodo para ver su vecindario, filtra por dominio o vínculo, o elige dos teatros para trazar la ruta de transmisión."}
+          </p>
 
           {view === "mapa" ? (
             <div className="flex flex-col lg:flex-row gap-6">
@@ -413,7 +567,74 @@ export default function TableroPage() {
                 {/* Contador */}
                 {net && (
                   <div className={`${ibmPlexMono.className}`} style={{ fontSize: 10, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--muted)", padding: "8px 2px" }}>
-                    {net.nodes.length} teatros conectados · {net.edges.length} conexiones ({net.edges.filter((e: any) => e.stable).length} estables)
+                    {net.nodes.length} teatros conectados · {validEdges.length} conexiones ({validEdges.filter((e) => e.stable).length} estables)
+                  </div>
+                )}
+
+                {/* Controles: filtros de dominio/vínculo + ruta de transmisión */}
+                {net && (
+                  <div className="flex flex-wrap items-center gap-2" style={{ padding: "0 2px 10px" }}>
+                    <select
+                      value={activeDomain ?? ""}
+                      onChange={(e) => setActiveDomain(e.target.value || null)}
+                      aria-label="Filtrar por dominio"
+                      className={ibmPlexMono.className}
+                      style={SELECT_STYLE}
+                    >
+                      <option value="">Todos los dominios</option>
+                      {domainOptions.map((d) => (
+                        <option key={d} value={d}>{d.replace(/_/g, " ")}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={activeLinkType ?? ""}
+                      onChange={(e) => setActiveLinkType(e.target.value || null)}
+                      aria-label="Filtrar por tipo de vínculo"
+                      className={ibmPlexMono.className}
+                      style={SELECT_STYLE}
+                    >
+                      <option value="">Todos los vínculos</option>
+                      {linkTypeOptions.map((lt) => (
+                        <option key={lt} value={lt}>{lt.replace(/_/g, " ")}</option>
+                      ))}
+                    </select>
+                    <span style={{ width: 1, height: 18, background: "var(--line-strong)", margin: "0 4px" }}></span>
+                    <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)" }}>Ruta</span>
+                    <select
+                      value={pathFrom ?? ""}
+                      onChange={(e) => setPathFrom(e.target.value ? Number(e.target.value) : null)}
+                      aria-label="Teatro origen de la ruta"
+                      className={ibmPlexMono.className}
+                      style={{ ...SELECT_STYLE, maxWidth: 220 }}
+                    >
+                      <option value="">Desde…</option>
+                      {sortedNodes.map((n) => (
+                        <option key={n.id} value={n.id}>{abbrevTitle(n.title, 44)}</option>
+                      ))}
+                    </select>
+                    <span className={`${ibmPlexMono.className}`} style={{ fontSize: 11, color: "var(--faint)" }}>→</span>
+                    <select
+                      value={pathTo ?? ""}
+                      onChange={(e) => setPathTo(e.target.value ? Number(e.target.value) : null)}
+                      aria-label="Teatro destino de la ruta"
+                      className={ibmPlexMono.className}
+                      style={{ ...SELECT_STYLE, maxWidth: 220 }}
+                    >
+                      <option value="">Hasta…</option>
+                      {sortedNodes.map((n) => (
+                        <option key={n.id} value={n.id}>{abbrevTitle(n.title, 44)}</option>
+                      ))}
+                    </select>
+                    {(pathFrom !== null || pathTo !== null) && (
+                      <button
+                        onClick={() => { setPathFrom(null); setPathTo(null); }}
+                        className={ibmPlexMono.className}
+                        style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", cursor: "pointer", border: "1px solid var(--line)", background: "transparent", color: "var(--muted)", borderRadius: 2, padding: "4px 8px" }}
+                      >✕ ruta</button>
+                    )}
+                    {pathMissing && (
+                      <span className={`${ibmPlexMono.className}`} style={{ fontSize: 9.5, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--alarm)" }}>Sin cadena entre esos teatros</span>
+                    )}
                   </div>
                 )}
                 <div className="flex-1 min-w-0" style={{ border: "1px solid var(--line)", background: "var(--map-bg)", borderRadius: 2 }}>
@@ -423,26 +644,29 @@ export default function TableroPage() {
                     const a = typeof e.source === "object" ? e.source : null;
                     const b = typeof e.target === "object" ? e.target : null;
                     if (!a || !b) return null;
-                    const isDimmed = hoveredNode !== null && hoveredNode !== a.id && hoveredNode !== b.id;
+                    const visible = edgeVisible(e);
+                    const isPathEdge = pathResult ? pathResult.edges.has(edgeKey(a.id, b.id)) : false;
                     const isSelectedEdge = selectedEdge && ((selectedEdge.source === a.id && selectedEdge.target === b.id) || (selectedEdge.source === b.id && selectedEdge.target === a.id));
-                    const stroke = e.stable ? "var(--fg)" : "var(--node-link)";
+                    const stroke = isPathEdge ? "var(--accent)" : e.stable ? "var(--fg)" : "var(--node-link)";
                     const dash = LINK_STYLE[e.linkType] === "dashed" ? "6 4" : LINK_STYLE[e.linkType] === "dotted" ? "2 4" : "none";
                     return (
                       <line
                         key={i}
                         x1={a.x} y1={a.y} x2={b.x} y2={b.y}
                         stroke={stroke}
-                        strokeWidth={(e.strength || 1) + (e.stable ? 0.5 : 0)}
+                        strokeWidth={(e.strength || 1) + (e.stable ? 0.5 : 0) + (isPathEdge ? 1.5 : 0)}
                         strokeDasharray={dash}
-                        opacity={isSelectedEdge ? 1 : isDimmed ? 0.08 : e.stable ? 0.6 : 0.3}
+                        opacity={!visible ? 0.05 : isSelectedEdge || isPathEdge ? 1 : e.stable ? 0.6 : 0.3}
                         style={{ cursor: "pointer" }}
-                        onClick={() => setSelectedEdge({ source: a.id, target: b.id, linkType: e.linkType, strength: e.strength, rationale: e.rationale, stable: e.stable })}
+                        onClick={() => { setSelectedEdge({ source: a.id, target: b.id, linkType: e.linkType, strength: e.strength, rationale: e.rationale, stable: e.stable }); setSelectedNode(null); }}
                       />
                     );
                   })}
                   {graphLayout && graphLayout.nodes.map((n: any, i: number) => {
-                    const isDimmed = hoveredNode !== null && hoveredNode !== n.id;
+                    const visible = nodeVisible(n);
                     const isSelected = selectedNode?.id === n.id;
+                    const isNeighbor = !!neighborhood && neighborhood.ids.has(n.id) && !isSelected;
+                    const inPath = !!pathResult && pathResult.nodes.includes(n.id);
                     const r = 10 + Math.sqrt(n.articleCount || 1) * 1.8;
                     const color = DOMAIN_COLORS[n.primaryDomain ?? "other"] ?? DOMAIN_COLORS.other;
                     const label = abbrevTitle(n.title, 36);
@@ -450,13 +674,14 @@ export default function TableroPage() {
                       <g
                         key={i}
                         transform={`translate(${n.x},${n.y})`}
-                        opacity={isDimmed ? 0.15 : 1}
+                        opacity={visible ? 1 : 0.12}
                         style={{ cursor: "pointer" }}
                         onMouseEnter={() => setHoveredNode(n.id)}
                         onMouseLeave={() => setHoveredNode(null)}
-                        onClick={() => setSelectedNode(n)}
+                        onClick={() => { setSelectedNode(n); setSelectedEdge(null); }}
                       >
-                        <circle r={r} fill={color} fillOpacity={isSelected ? 1 : 0.7} stroke={isSelected ? "var(--fg-strong)" : "transparent"} strokeWidth={1.5} />
+                        {inPath && <circle r={r + 5} fill="none" stroke="var(--accent)" strokeWidth={1.5} />}
+                        <circle r={r} fill={color} fillOpacity={isSelected ? 1 : 0.7} stroke={isSelected ? "var(--fg-strong)" : isNeighbor ? "var(--fg)" : "transparent"} strokeWidth={1.5} />
                         <text
                           dy={-r - 5}
                           textAnchor="middle"
@@ -491,7 +716,39 @@ export default function TableroPage() {
 
               {/* Panel lateral red — ancho flexible */}
               <div className="w-full lg:flex-[1] lg:min-w-[300px] shrink-0">
-                {selectedEdge ? (
+                {pathResult ? (
+                  <div style={{ border: "1px solid var(--line)", borderRadius: 2, padding: "18px 20px" }}>
+                    <div className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--accent)", fontWeight: 600 }}>Cadena de transmisión</div>
+                    <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)", margin: "4px 0 12px" }}>
+                      {pathResult.nodes.length - 1} salto{pathResult.nodes.length - 1 > 1 ? "s" : ""} · ruta más corta entre los dos teatros
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {pathResult.nodes.map((id, idx) => {
+                        const n = nodeById.get(id);
+                        const nextId = pathResult.nodes[idx + 1];
+                        const edge = nextId !== undefined
+                          ? validEdges.find((e) => edgeKey(edgeEndpoint(e.source), edgeEndpoint(e.target)) === edgeKey(id, nextId))
+                          : undefined;
+                        return (
+                          <div key={id}>
+                            <Link href={`/dashboard/${id}`} style={{ fontSize: 14.5, color: "var(--fg-strong)", fontWeight: 600, textDecoration: "none", fontFamily: `${playfair.style.fontFamily}, Georgia, serif` }}>
+                              {n?.title ?? `Teatro ${id}`}
+                            </Link>
+                            {edge && (
+                              <div style={{ margin: "4px 0 8px 12px", paddingLeft: 10, borderLeft: "2px solid var(--accent)" }}>
+                                <div className={`${ibmPlexMono.className}`} style={{ fontSize: 8.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--muted)" }}>
+                                  ↓ {edge.linkType.replace(/_/g, " ")} · fuerza {edge.strength} · {edge.stable ? "estable" : "reciente"}
+                                </div>
+                                <div style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--fg)", marginTop: 3 }}>{edge.rationale}</div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <button onClick={() => { setPathFrom(null); setPathTo(null); }} className={ibmPlexMono.className} style={{ marginTop: 12, fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", cursor: "pointer", border: "1px solid var(--line)", background: "transparent", color: "var(--muted)", borderRadius: 2, padding: "4px 10px" }}>Cerrar ruta</button>
+                  </div>
+                ) : selectedEdge ? (
                   <div style={{ border: "1px solid var(--line)", borderRadius: 2, padding: "18px 20px" }}>
                     <div className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".2em", textTransform: "uppercase", color: "var(--accent)", fontWeight: 600 }}>Conexión</div>
                     <div className={ibmPlexMono.className} style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--faint)", margin: "4px 0 10px" }}>
@@ -511,6 +768,37 @@ export default function TableroPage() {
                       ))}
                     </div>
                     <Link href={`/dashboard/${selectedNode.id}`} className={ibmPlexMono.className} style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--accent)" }}>Ver teatro →</Link>
+                    {(() => {
+                      const links = validEdges
+                        .filter((e) => edgeEndpoint(e.source) === selectedNode.id || edgeEndpoint(e.target) === selectedNode.id)
+                        .sort((a, b) => b.strength - a.strength);
+                      if (links.length === 0) return null;
+                      return (
+                        <div style={{ marginTop: 14, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
+                          <div className={`${ibmPlexMono.className}`} style={{ fontSize: 9, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 6 }}>
+                            Vecindario ({links.length} conexiones)
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            {links.map((e) => {
+                              const otherId = edgeEndpoint(e.source) === selectedNode.id ? edgeEndpoint(e.target) : edgeEndpoint(e.source);
+                              const other = nodeById.get(otherId);
+                              return (
+                                <button
+                                  key={otherId}
+                                  onClick={() => { const o = nodeById.get(otherId); if (o) { setSelectedNode(o); setSelectedEdge(null); } }}
+                                  style={{ textAlign: "left", background: "transparent", border: "1px solid var(--line)", borderRadius: 2, padding: "6px 8px", cursor: "pointer" }}
+                                >
+                                  <div className={ibmPlexMono.className} style={{ fontSize: 8.5, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--muted)" }}>
+                                    {e.linkType.replace(/_/g, " ")} · {e.strength}/3 · {e.stable ? "estable" : "reciente"}
+                                  </div>
+                                  <div style={{ fontSize: 12.5, color: "var(--fg)", lineHeight: 1.35 }}>{other?.title ?? `Teatro ${otherId}`}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <button onClick={() => setSelectedNode(null)} className={ibmPlexMono.className} style={{ marginTop: 12, fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", cursor: "pointer", border: "1px solid var(--line)", background: "transparent", color: "var(--muted)", borderRadius: 2, padding: "4px 10px" }}>Cerrar</button>
                   </div>
                 ) : (

@@ -71,12 +71,66 @@ export async function GET() {
   }
 
   // Todos los links
-  const links = db.select().from(threadLinks).all();
+  const allLinks = db.select().from(threadLinks).all();
+
+  /*
+   * FIX DEL BUG DE LA RED: los links pueden apuntar a teatros inactivos
+   * (consolidación/poda semanal los desactiva). d3-force revienta con
+   * "node not found" si una arista referencia un nodo ausente, así que:
+   *   1) solo se conservan aristas con AMBOS extremos entre los nodos activos;
+   *   2) se normaliza el par (min,max) y se fusionan duplicados invertidos
+   *      (sumando confirmaciones y quedándose con la fuerza máxima).
+   */
+  const activeIds = new Set(allThreads.map((t) => t.id));
+  const merged = new Map<string, {
+    source: number;
+    target: number;
+    linkType: string;
+    strength: number;
+    rationale: string;
+    timesConfirmed: number;
+  }>();
+
+  for (const l of allLinks) {
+    if (!activeIds.has(l.threadA) || !activeIds.has(l.threadB)) continue;
+    if (l.threadA === l.threadB) continue;
+    const a = Math.min(l.threadA, l.threadB);
+    const b = Math.max(l.threadA, l.threadB);
+    const key = `${a}-${b}`;
+    const prev = merged.get(key);
+    if (!prev) {
+      merged.set(key, {
+        source: a,
+        target: b,
+        linkType: l.linkType,
+        strength: l.strength,
+        rationale: l.rationale,
+        timesConfirmed: l.timesConfirmed ?? 1,
+      });
+    } else {
+      prev.timesConfirmed += l.timesConfirmed ?? 1;
+      if (l.strength > prev.strength) {
+        prev.strength = l.strength;
+        prev.linkType = l.linkType;
+        prev.rationale = l.rationale;
+      }
+    }
+  }
+
+  const edges = [...merged.values()].map((e) => ({
+    source: e.source,
+    target: e.target,
+    linkType: e.linkType,
+    strength: e.strength,
+    rationale: e.rationale,
+    timesConfirmed: e.timesConfirmed,
+    stable: e.timesConfirmed >= 2,
+  }));
 
   const linkSet = new Set<number>();
-  for (const l of links) {
-    linkSet.add(l.threadA);
-    linkSet.add(l.threadB);
+  for (const e of edges) {
+    linkSet.add(e.source);
+    linkSet.add(e.target);
   }
 
   const nodes = allThreads
@@ -93,16 +147,6 @@ export async function GET() {
         articleCount: articleCounts.get(t.id) ?? 0,
       };
     });
-
-  const edges = links.map((l) => ({
-    source: l.threadA,
-    target: l.threadB,
-    linkType: l.linkType,
-    strength: l.strength,
-    rationale: l.rationale,
-    timesConfirmed: l.timesConfirmed ?? 1,
-    stable: (l.timesConfirmed ?? 1) >= 2,
-  }));
 
   return NextResponse.json({ nodes, edges });
 }
