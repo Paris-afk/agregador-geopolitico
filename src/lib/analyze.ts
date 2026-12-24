@@ -178,11 +178,12 @@ function applyEntityUpdates(
  *    una segunda ejecución del endpoint, sería una nueva llamada, no un
  *    bucle dentro de la misma ejecución. Cada ejecución es autocontenida.
  *
- * 3. SALVAGUARDA DURA: MAX_THREADS_PER_RUN = 50. Si la lista de hilos a
- *    procesar supera este límite, la ejecución ABORTA con error antes de
- *    hacer cualquier llamada a DeepSeek. Esto protege contra bugs de filtro
- *    que pudieran inflar la lista (ej: si accidentalmente se seleccionaran
- *    todos los threads en vez de solo los activos).
+ * 3. SALVAGUARDA DURA: MAX_THREADS_PER_RUN (configurable por entorno, por
+ *    defecto 75). Si la lista de hilos a procesar supera este límite, la
+ *    ejecución ABORTA con error antes de hacer cualquier llamada a DeepSeek.
+ *    Esto protege contra bugs de filtro que pudieran inflar la lista (ej: si
+ *    accidentalmente se seleccionaran todos los threads en vez de solo los
+ *    activos).
  *
  * RESUMEN: El clasificador falló porque su condición de parada (IS NULL en
  * article_threads) nunca se cumplía para los artículos ignorados. El
@@ -192,7 +193,32 @@ function applyEntityUpdates(
  */
 
 const ARTICLES_PER_THREAD = 40;
-const MAX_THREADS_PER_RUN = 50;
+const DEFAULT_MAX_THREADS_PER_RUN = 75;
+
+/*
+ * resolveMaxThreadsPerRun — Resuelve el tope de hilos analizados por corrida.
+ *
+ * Se puede configurar con la variable de entorno MAX_THREADS_PER_RUN. Debe ser
+ * un entero positivo; si no está definida se usa el valor por defecto (75), y
+ * si está definida pero es inválida (vacía, NaN, 0, negativa, decimal, etc.)
+ * se loguea un warning y se usa el valor por defecto. Función pura respecto de
+ * `raw` para poder verificarla sin tocar la BD ni la API.
+ */
+export function resolveMaxThreadsPerRun(raw: string | undefined = process.env.MAX_THREADS_PER_RUN): number {
+  if (raw === undefined) {
+    return DEFAULT_MAX_THREADS_PER_RUN;
+  }
+  const trimmed = raw.trim();
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    console.warn(
+      `⚠️ MAX_THREADS_PER_RUN inválido ("${raw}"): se esperaba un entero positivo. ` +
+        `Usando el valor por defecto ${DEFAULT_MAX_THREADS_PER_RUN}.`
+    );
+    return DEFAULT_MAX_THREADS_PER_RUN;
+  }
+  return parsed;
+}
 
 /*
  * analyzeAllThreads — Analiza hilos activos con >=2 perspectivas.
@@ -219,6 +245,7 @@ export async function analyzeAllThreads(opts?: {
   totalTimeMs: number;
 }> {
   const onlyWithRecentArticles = opts?.onlyWithRecentArticles ?? false;
+  const maxThreadsPerRun = resolveMaxThreadsPerRun();
   const started = Date.now();
 
   /*
@@ -302,9 +329,10 @@ export async function analyzeAllThreads(opts?: {
    * SALVAGUARDA DURA: si el filtro por algún bug devuelve demasiados hilos,
    * abortamos ANTES de hacer cualquier llamada a la API.
    */
-  if (eligible.length > MAX_THREADS_PER_RUN) {
+  if (eligible.length > maxThreadsPerRun) {
     throw new Error(
-      `ABORTADO: ${eligible.length} hilos elegibles excede el máximo de ${MAX_THREADS_PER_RUN}. ` +
+      `ABORTADO: ${eligible.length} hilos elegibles excede el máximo de ${maxThreadsPerRun} ` +
+        `(tope efectivo: MAX_THREADS_PER_RUN=${maxThreadsPerRun}). ` +
         `Revisa el filtro de perspectivas o aumenta MAX_THREADS_PER_RUN si es intencional.`
     );
   }
